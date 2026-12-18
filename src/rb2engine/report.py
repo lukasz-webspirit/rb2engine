@@ -249,6 +249,8 @@ class ConversionReport:
     provenance: ProvenanceRecord | None = None
     key_analysis: dict[str, Any] | None = None
     grid_repair: dict[str, Any] | None = None
+    # Set by build_library when --incremental was requested (writer.carry).
+    incremental: dict[str, Any] | None = None
 
     def add_skip(
         self,
@@ -326,6 +328,7 @@ class ConversionReport:
             "path_base": self.path_base,
             "key_analysis": self.key_analysis,
             "grid_repair": self.grid_repair,
+            "incremental": self.incremental,
             "fatal": self.fatal,
             "fatal_message": self.fatal_message,
             "provenance": (
@@ -375,6 +378,17 @@ class ConversionReport:
                                f"bar phase +{row['bar_phase_shift']}, "
                                f"supporting passages {row['supporting_windows']}")
                 lines.append(detail)
+        if self.incremental is not None:
+            inc = self.incremental
+            if inc.get("mode") == "incremental":
+                lines.append(
+                    f"Incremental:       {inc['tracks_kept_id']} kept their id, "
+                    f"{inc['tracks_new']} new, {inc['tracks_removed']} removed, "
+                    f"{inc['waveforms_carried']} waveforms carried, "
+                    f"{inc['artwork_reused']} artwork reused"
+                )
+            else:
+                lines.append(f"Incremental:       not used, full rebuild ({inc.get('reason')})")
         if self.path_base is not None:
             lines.append(f"path_base:         {self.path_base}")
         if self.fatal:

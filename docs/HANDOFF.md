@@ -1,0 +1,249 @@
+# Handoff: rating fix + `convert --incremental`
+
+Status as of 2026-12-18. Branch `feature/ratings-incremental` on
+`lukasz-webspirit/rb2engine`, based on shizuon/rb2engine v0.8.0 (`cf5eec2`).
+
+## TL;DR
+
+| Item | State |
+| --- | --- |
+| Ratings written on Engine's 0–100 scale | Done, unit-tested, **not yet checked on hardware** |
+| `Track.pdbImportKey` = rekordbox track id | Done, unit-tested |
+| `verify` checks rating + pdbImportKey | Done |
+| `convert --incremental` (stable ids, carried waveforms, reused artwork) | Done, unit + end-to-end tested on a synthetic stick, **not yet checked on hardware** |
+| Analysis after conversion | Researched only, not started (see *Next steps*) |
+
+Test suite: 1086 passed, 15 skipped, 3 failed. The 3 failures fail identically on
+the untouched base commit `cf5eec2` (see *Known pre-existing failures*).
+
+## Commits
+
+1. `3530f2f` fix: write ratings on Engine's 0-100 scale and store rekordbox ids
+2. `909a5b5` feat: add convert --incremental (stable ids, carried waveforms and artwork)
+
+## 1. Rating fix
+
+**Bug.** `export.pdb` stores a track's rating as 0–5 stars in byte `0x59` of the
+track row. Engine's `Track.rating` is 0–100 (20 per star; libdjinterop clamps to
+that range, 0 = unrated). The reader, mapper and writer passed the raw star
+count through, so a 3-star track was written as 3 and showed as unrated in
+Engine. The unit tests fed `rating=100` into the mapper, so they never saw the
+real 0–5 input, and `verify` did not compare ratings.
+
+**Fix.**
+- `mapper/track.py`: `rating_to_engine()`: 1–5 → ×20; ≤0/None → 0; values
+  above 5 are treated as already on Engine's scale (clamped to 100).
+- `ir_engine.py`: `EngineTrack.rb_id` (defaulted, last field). The writer
+  already read `getattr(track, "rb_id")` for `pdbImportKey` and for the key of
+  `insert_tracks`' id map, but the field never existed, so both fell back.
+- `verify.py`: compares `Track.rating` and `Track.pdbImportKey`.
+- Tests: `tests/unit/test_map_track.py::TestRatingScale`, rating byte in
+  `tests/unit/test_pdb.py::test_track_row_maps_fields_and_resolves_path`.
+
+Note: a stick converted with an older build now reports rating/pdbImportKey
+discrepancies in `verify` until it is re-converted. That is intended.
+
+## 2. `convert --incremental`
+
+### Why
+
+A full rebuild allocates Track ids densely (1..N) in rekordbox-id order:
+- removing one track renumbers every later one, so files keyed by Track id
+  (`OverviewData/<uuid>/<id>.rgb`) and Engine history (`originTrackId`) point
+  at the wrong track;
+- `overviewWaveFormData` is never written by the converter, so every re-run
+  wipes waveforms published with `rb2engine waveforms`;
+- every run re-opens every audio file to extract artwork (the slowest phase).
+
+### Design
+
+Keeps the existing build-locally-then-`os.replace()` safety model. Only what
+goes *into* the new database changes. rekordbox stays the source of truth for
+tags, BPM, key, grid, cues, loops, rating and playlists.
+
+```
+CLI convert --incremental
+  └─ carry.artwork_cache(Engine Library)     # state file → {abs path: ((size, mtime_ns), art key)}
+  └─ reader.read_library(artwork_cache=…)    # skips opening unchanged audio for artwork
+  └─ build_library(incremental=True)
+       ├─ carry.load_prior(m.db, state)      # read-only; raises PriorUnavailable → full rebuild
+       ├─ carry.describe_prior_mismatch()    # schema / --database-uuid changed → full rebuild
+       ├─ insert_artwork(prior_blobs=…)      # AlbumArt bytes from old m.db, read lazily
+       ├─ carry.plan_track_ids()             # path match, then rb_id match, else new id > high-water
+       ├─ insert_tracks(ids=…)               # explicit ids, strictly ascending
+       ├─ _carry_waveforms()                 # overview + trackData sample clock if size+mtime unchanged
+       ├─ _bump_sequence("Track", high-water)
+       ├─ …publish as before (atomic replace)…
+       └─ carry.write_state()                # after EVERY successful publish (full or incremental)
+```
+
+### Key rules (and why)
+
+- **Id matching:** exact `Track.path` first; then `pdbImportKey` (rekordbox id)
+  only if that prior track's path is not used by any incoming track (a moved or
+  renamed file). Path wins because re-exports can renumber rekordbox ids while
+  files stay put. Each prior track is claimed once; duplicate paths get a new id.
+- **Never recycle ids:** new ids start above `high_water` = max(prior max
+  Track.id, prior `sqlite_sequence` for Track, state `high_water`). Engine's
+  `trigger_after_insert_Track_check_id` aborts any insert with
+  `id <= sqlite_sequence.seq`, which is also why explicit ids must be inserted
+  in strictly ascending order (`insert_tracks` enforces it).
+- **Waveform carry:** only when the prior track has both `overviewWaveFormData`
+  and `trackData`, the state has a stamp for it, and the current file's
+  `(size, mtime_ns)` equals that stamp. The waveform publisher rewrites
+  `trackData.samples` to the decoded frame count, so the carried waveform keeps
+  that sample clock; key and sample rate come from the new build. A sample-rate
+  mismatch skips the carry.
+- **Artwork reuse:** `PriorArtwork` is a lazy `Mapping[str, bytes]` (only hashes
+  in memory; blobs fetched by `hash` on demand) because album art can be
+  hundreds of MB. It is closed before the new m.db replaces the old one
+  (matters on Windows). A key missing from the old DB falls back to the normal
+  read, so it is only an optimisation.
+- **`--no-artwork` runs** write state entries without an `"art"` key
+  (`art_known=False`), so the next run doesn't mistake "not extracted" for "no
+  artwork".
+- **Fallback:** no m.db, no/invalid state file, state UUID ≠ m.db UUID, schema
+  or `--database-uuid` differs → full rebuild; `report.incremental.mode = "full"`
+  with `reason`.
+
+### State file
+
+`Engine Library/rb2engine-state.json`, written atomically (tmp + fsync +
+`os.replace`), sorted, no wall-clock time:
+
+```json
+{
+ "database_uuid": "…",
+ "high_water": 4,
+ "tracks": {
+  "../Contents/Bravo.mp3": {"art": null, "engine_id": 2, "mtime_ns": 1766050000000000000, "rb_id": 102, "size": 303}
+ },
+ "version": 1
+}
+```
+
+Keys are Engine `Track.path` values (relative to `Engine Library/`), so the
+file survives a different mount point (`/Volumes/RB64` vs `E:\`). A stray
+`.tmp` is removed at startup. A failure to write it is logged, not fatal (m.db
+is already published).
+
+### Report
+
+New top-level `incremental` (null for full runs without the flag):
+`mode`, `reason`, `tracks_kept_id`, `tracks_new`, `tracks_removed`,
+`waveforms_carried`, `artwork_reused`. Also shown in the text summary.
+
+### Files touched
+
+| File | Change |
+| --- | --- |
+| `src/rb2engine/writer/carry.py` | **New.** Prior loading, id planning, waveform-carry rule, state file, lazy artwork |
+| `src/rb2engine/writer/build.py` | `incremental` flag, planning, `_carry_waveforms`, sequence bump, state write |
+| `src/rb2engine/writer/tracks.py` | `insert_tracks(ids=…)`, explicit-id INSERT |
+| `src/rb2engine/writer/artwork.py` | `insert_artwork(prior_blobs=…)` |
+| `src/rb2engine/reader/library.py` | `read_library(artwork_cache=…)`, `_cached_artwork` |
+| `src/rb2engine/cli.py` | `convert --incremental` |
+| `src/rb2engine/report.py` | `incremental` section (JSON + text) |
+| `tests/unit/test_incremental.py` | **New.** 17 tests |
+| `README.md`, `CHANGELOG.md` | Docs |
+
+`build_library` passes `ids=` to `insert_tracks` only when pinning, so the
+existing test doubles with the old signature keep working.
+
+## How to run
+
+```bash
+uv sync --dev
+uv run pytest -q                       # expect 3 pre-existing failures
+uv run ruff check src tests
+uv run mypy src
+
+# end user
+uv tool install --force --python 3.12 \
+  git+https://github.com/lukasz-webspirit/rb2engine.git@feature/ratings-incremental
+rb2engine convert /Volumes/RB64                  # full build, writes state
+rb2engine convert /Volumes/RB64 --incremental    # after rekordbox re-exports
+rb2engine verify /Volumes/RB64
+```
+
+The project does **not** use `ruff format`; running it reformats unrelated code.
+
+## Verification done
+
+- Unit tests: `tests/unit/test_incremental.py` covers state writing, unchanged
+  source = byte-identical dump to a full build, removed tracks not shifting ids,
+  no id recycling (including re-adding a removed track), moved files keeping
+  their id via rekordbox id, waveform carried / dropped when audio changes /
+  wiped by full rebuild, artwork reused after the source image is deleted, all
+  fallbacks, planner edge cases, ascending-id guard, reader cache hit/miss.
+- End to end via the CLI on a synthetic stick (export.pdb built with the
+  `tests/unit/test_pdb.py` helpers): convert → fake waveform publish → remove
+  one track, re-rate one, add one → `convert --incremental` → `verify` OK.
+  Result: ids `[2, 3, 4]` (a full rebuild gives `[1, 2, 3]`), ratings 4★ → 80
+  and 2★ → 40, waveform carried, only the new audio file opened for artwork.
+
+## Not verified (needs the real SC Live 4)
+
+1. A 3★ track shows 3 stars on Engine OS (5.x has on-device star ratings).
+2. After `--incremental`, existing tracks, cues, playlists and history are
+   intact on the player, and Engine accepts the explicit ids + bumped
+   `sqlite_sequence` (Engine adding its own tracks later must not collide).
+3. A real waveform-published stick keeps its waveforms through `--incremental`.
+4. A real library at scale (thousands of tracks): run time vs full rebuild.
+
+Back up the stick (`Engine Library/` + `PIONEER/`) before each test.
+
+## Known pre-existing failures (not caused by this branch)
+
+Fail identically on `cf5eec2`:
+- `tests/unit/test_blobs.py::test_golden_byte_identity_roundtrip[beatData-…]`
+  (golden beatData blob differs at byte 11)
+- `tests/unit/test_grid_repair.py::test_runtime_assets_spectrogram_peaks_and_silence`
+- `tests/unit/test_grid_repair.py::test_actual_audio_model_repairs_authored_grid`
+  (grid-repair runtime/model environment)
+
+## Known limitations / design decisions to revisit
+
+- Edits made in Engine (on the player or Engine DJ) to tags, cues or ratings are
+  still replaced by rekordbox's values in both modes.
+- Change detection is `(size, mtime_ns)`. A re-tag that preserves both, or a
+  filesystem that rewrites mtimes, would carry a stale waveform/artwork key.
+  An audio hash would be stricter but needs reading every file.
+- The determinism guarantee becomes "same previous library + same input →
+  same output" in incremental mode; full builds are unchanged.
+- Tracks Engine added to the stick's DB itself (not in rekordbox) are dropped,
+  as before, and counted in `tracks_removed`.
+- `verify` does not yet know which fields may legitimately differ for carried
+  tracks; today only `trackData.samples` differs and it isn't compared.
+
+## Next steps (suggested order)
+
+1. **Hardware checks** above, then merge into `main`.
+2. **Report the rating bug upstream** to shizuon/rb2engine and jrgutier/rb2engine
+   (small, self-contained: commit `3530f2f`).
+3. **`convert --waveforms`**: run `waveforms prepare` + publish after a
+   successful convert, only for tracks without a carried waveform (use
+   `report.incremental` / state to pick them). This is the practical "analysis
+   after conversion": Engine DJ Desktop has no command line or API to trigger
+   analysis, and Engine OS cannot bulk-analyse on device.
+4. **"Needs analysis" list** in the report: tracks without grid, key or waveform,
+   for manual *Analyze* (not *Re-analyze*, which overwrites keys/grids) in
+   Engine DJ Desktop.
+5. Optional `--keep-engine-ratings` (keep Engine's rating when rekordbox has 0)
+   or a general `--keep-engine-edits` keyed on `lastEditTime` > last publish.
+6. Optional experimental `--let-engine-analyse` (`isAnalyzed=0`,
+   `isBeatGridLocked=1`) only for tracks with no rekordbox grid, after a
+   hardware test shows Engine respects the lock.
+
+## Related context
+
+- The user hit `export.pdb artists table present but unparseable: … row offset
+  3844 (slot 98) falls outside the row heap [40, 3844)` with the original
+  jrgutier v0.5.0 on their stick (`/Volumes/RB64`). The shizuon fork has
+  dedicated handling and tests for compact/padded final row groups
+  (`tests/unit/test_pdb.py::test_compact_final_index_group_*`). Untested whether
+  it fixes that stick; check it first when doing hardware tests.
+- On macOS, Terminal needs *Privacy & Security → Files & Folders → Removable
+  Volumes*, or the CLI fails with `Path '/Volumes/…' is not readable`.
+- Research notes: Claude doc "rb2engine fork: feasibility research"; user guide:
+  "rekordbox → Denon SC Live 4: USB Prep Guide".

@@ -37,6 +37,25 @@ from rb2engine.mapper.cues import (
 )
 from rb2engine.mapper.keys import key_name_to_ordinal
 
+# Engine stores Track.rating as 0-100 (20 per star, 0 = unrated; libdjinterop
+# clamps to that range). rekordbox's export.pdb stores 0-5 stars in byte 0x59 of
+# the track row. Values above 5 are taken to already be on Engine's scale.
+ENGINE_RATING_PER_STAR = 20
+ENGINE_RATING_MAX = 100
+_SOURCE_STARS_MAX = 5
+
+
+def rating_to_engine(rating: int | None) -> int:
+    """Map a rekordbox star rating (0-5) to Engine's 0-100 Track.rating."""
+    if rating is None:
+        return 0
+    value = int(rating)
+    if value <= 0:
+        return 0
+    if value <= _SOURCE_STARS_MAX:
+        return value * ENGINE_RATING_PER_STAR
+    return min(value, ENGINE_RATING_MAX)
+
 
 def map_track(
     src: SourceTrack,
@@ -73,7 +92,8 @@ def map_track(
         bpm=bpm_int,
         bpm_analyzed=bpm_analyzed,
         key=key,
-        rating=int(src.rating) if src.rating is not None else 0,
+        rating=rating_to_engine(src.rating),
+        rb_id=int(src.rb_id) if src.rb_id is not None else None,
         sample_rate=float(src.sample_rate) if src.sample_rate else 0.0,
         samples=samples,
         date_added=None,

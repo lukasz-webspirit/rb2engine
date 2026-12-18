@@ -7,6 +7,7 @@ already creates the row. overviewWaveFormData is left at the trigger default
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
@@ -132,6 +133,7 @@ def _insert_one_track(
     track: EngineTrack,
     *,
     art_ids: Mapping[str, int] | None,
+    track_id: int | None = None,
 ) -> int:
     album_art_id, album_art_uri = _resolve_art(track, art_ids)
     filename = _filename_from_path(track.path)
@@ -147,10 +149,15 @@ def _insert_one_track(
     # (43 cols, albumArtSourceHash). Never list albumArtSourceHash — leave default.
     # origin* left NULL/0 so trigger_after_insert_Track_fix_origin fills them
     # from Information.uuid and NEW.id (verified against captured DDL).
+    # Incremental builds pin explicit ids (writer.carry); full builds let
+    # AUTOINCREMENT allocate them densely from 1.
+    id_column = "id,\n            " if track_id is not None else ""
+    id_marker = "?, " if track_id is not None else ""
+    id_value: tuple[int, ...] = (int(track_id),) if track_id is not None else ()
     cur = conn.execute(
-        """
+        f"""
         INSERT INTO Track (
-            playOrder,
+            {id_column}playOrder,
             length,
             bpm,
             year,
@@ -192,14 +199,15 @@ def _insert_one_track(
             explicitLyrics,
             lastEditTime
         ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            {id_marker}?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             ?
         )
-        """,
+        """,  # noqa: S608 - only the fixed literal "id" column is interpolated
         (
+            *id_value,
             None,  # playOrder
             length,
             int(track.bpm),
@@ -243,10 +251,10 @@ def _insert_one_track(
             track.last_edit_time,
         ),
     )
-    track_id = cur.lastrowid
-    if track_id is None:
+    new_id = cur.lastrowid
+    if new_id is None:
         raise RuntimeError("Track INSERT did not produce lastrowid")
-    return int(track_id)
+    return int(new_id)
 
 
 def _update_performance_data(conn: sqlite3.Connection, track_id: int, track: EngineTrack) -> None:
@@ -276,6 +284,7 @@ def insert_tracks(
     *,
     art_ids: Mapping[str, int] | None = None,
     on_progress: ItemCallback | None = None,
+    ids: Sequence[int] | None = None,
 ) -> dict[int, int]:
     """INSERT INTO Track, then UPDATE PerformanceData (trigger-created rows).
 
@@ -286,10 +295,18 @@ def insert_tracks(
     value stays a usable bijection; when ``rb_id`` is present (getattr), that
     is the key. pdbImportKey is also set from rb_id when available.
     """
+    if ids is not None:
+        if len(ids) != len(tracks):
+            raise ValueError(f"{len(ids)} explicit ids for {len(tracks)} tracks")
+        # Engine's trigger_after_insert_Track_check_id aborts any id at or
+        # below sqlite_sequence, so explicit ids must arrive strictly ascending.
+        if any(b <= a for a, b in itertools.pairwise(ids)):
+            raise ValueError("explicit Track ids must be strictly ascending")
     id_map: dict[int, int] = {}
     total = len(tracks)
     for done, track in enumerate(tracks, start=1):
-        track_id = _insert_one_track(conn, track, art_ids=art_ids)
+        explicit = None if ids is None else int(ids[done - 1])
+        track_id = _insert_one_track(conn, track, art_ids=art_ids, track_id=explicit)
         # Trigger must have created PerformanceData; only UPDATE.
         exists = conn.execute(
             "SELECT 1 FROM PerformanceData WHERE trackId = ?",

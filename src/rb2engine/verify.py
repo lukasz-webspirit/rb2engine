@@ -464,6 +464,8 @@ class _DbTrack:
     bpm: int | None
     bpm_analyzed: float | None
     key: int | None
+    rating: int | None
+    pdb_import_key: int | None
     track_data: bytes | None
     beat_data: bytes | None
     quick_cues: bytes | None
@@ -538,7 +540,8 @@ def _load_db_tracks(conn: sqlite3.Connection) -> list[_DbTrack]:
         SELECT
             t.id, t.path, t.title, t.artist, t.album, t.genre,
             t.bpm, t.bpmAnalyzed, t.key,
-            p.trackData, p.beatData, p.quickCues, p.loops
+            p.trackData, p.beatData, p.quickCues, p.loops,
+            t.rating, t.pdbImportKey
         FROM Track t
         LEFT JOIN PerformanceData p ON p.trackId = t.id
         """
@@ -560,6 +563,8 @@ def _load_db_tracks(conn: sqlite3.Connection) -> list[_DbTrack]:
                 beat_data=r[10],
                 quick_cues=r[11],
                 loops=r[12],
+                rating=None if r[13] is None else int(r[13]),
+                pdb_import_key=None if r[14] is None else int(r[14]),
             )
         )
     return out
@@ -614,6 +619,10 @@ def _compare_track(
         discrepancies,
     )
     _eq(rb_id, "key", expected.key, db.key, discrepancies)
+    # Engine Track.rating is 0-100 (20 per star); rekordbox stores 0-5 stars.
+    _eq(rb_id, "rating", int(expected.rating), db.rating or 0, discrepancies)
+    if expected.rb_id is not None:
+        _eq(rb_id, "pdb_import_key", int(expected.rb_id), db.pdb_import_key, discrepancies)
 
     # trackData.key ordinal (blob) — may differ from Track.key only when key
     # is None (blob stores 0); compare against mapper expectation.

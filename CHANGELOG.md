@@ -1,5 +1,30 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `convert --incremental`: seed the new library from the existing one. Existing
+  tracks keep their Engine Track id (matched by path, then rekordbox id); new
+  tracks get ids above every id the library has used, so ids are never shifted
+  or recycled. Overview waveforms (and their trackData sample clock) are
+  carried for audio files whose size and mtime are unchanged, and artwork bytes
+  are reused from the previous AlbumArt rows without re-reading the audio.
+  Falls back to a full rebuild, with the reason in the report, when the
+  existing library cannot be used.
+- `Engine Library/rb2engine-state.json`, written after every successful
+  publish: per-track Engine id, rekordbox id, file size/mtime and artwork key.
+- Report section `incremental` (mode, reason, kept/new/removed tracks,
+  waveforms carried, artwork reused).
+
+### Fixed
+
+- Ratings: rekordbox's 0-5 stars are written as Engine's 0-100 (20 per star).
+  The raw star count was previously written, so rated tracks appeared unrated
+  in Engine.
+- `Track.pdbImportKey` now holds the rekordbox track id (it was always 0).
+- `verify` also checks `Track.rating` and `Track.pdbImportKey`.
+
 ## [0.8.0] - 2026-10-17
 
 ### Added
