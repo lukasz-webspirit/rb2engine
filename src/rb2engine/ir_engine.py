@@ -108,6 +108,10 @@ class EngineTrack:
     beat_grid: EngineBeatGrid
     quick_cues: list[QuickCueSlot]  # always length 8
     loops: list[LoopSlot]  # always length 8
+    rb_id: int | None = None
+    """rekordbox track id (export.pdb). Written to Track.pdbImportKey and used as
+    the key of insert_tracks' rb_id -> Engine id map. Defaulted and last so
+    existing constructions stay valid."""
 
 
 @dataclass(frozen=True, slots=True)
