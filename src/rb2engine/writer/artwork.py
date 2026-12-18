@@ -8,7 +8,7 @@ URI is also set there (shape image://planck/0).
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from rb2engine.ir import SourceArtwork
@@ -41,12 +41,16 @@ def insert_artwork(
     arts: Sequence[SourceArtwork],
     *,
     on_progress: ItemCallback | None = None,
+    prior_blobs: Mapping[str, bytes] | None = None,
 ) -> dict[str, int]:
     """Insert deduped AlbumArt rows in FIRST-SEEN order.
 
     That order fixes AUTOINCREMENT ids and therefore every Track.albumArtId in
     a canonical dump. Returns content_key → AlbumArt.id. Duplicate content_keys
     in *arts* reuse the first-seen id (no second row).
+
+    *prior_blobs* (content_key -> bytes) short-circuits the image read for keys
+    the previous database already stored.
 
     *on_progress* receives ``(done, total)`` after each item. This loop
     re-reads the image bytes out of every source audio file, so on a large
@@ -61,7 +65,11 @@ def insert_artwork(
             key = art.content_key
             if key in id_by_key:
                 continue
-            payload = _load_image_bytes(art)
+            # Incremental builds reuse the previous AlbumArt bytes for the same
+            # content key instead of re-reading the audio file (writer.carry).
+            payload = prior_blobs.get(key) if prior_blobs else None
+            if payload is None:
+                payload = _load_image_bytes(art)
             if payload is None:
                 # Unreadable art is skipped rather than inserting an empty BLOB —
                 # callers leave albumArtId NULL for missing keys.

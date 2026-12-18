@@ -253,6 +253,15 @@ def _emit_report(
               help="Experimental: repair fixed-tempo grid offsets using offline beat detection.")
 @click.option("--grid-mode", type=click.Choice(["strict", "majority"]), default="strict",
               show_default=True, help="Grid repair agreement: all 3 passages or any 2.")
+@click.option(
+    "--incremental",
+    is_flag=True,
+    help=(
+        "Seed the new library from the existing one: tracks keep their Engine ids, "
+        "unchanged audio keeps its overview waveform and artwork (no re-read). "
+        "Falls back to a full rebuild when the existing library cannot be used."
+    ),
+)
 @click.pass_context
 def convert_cmd(
     ctx: click.Context,
@@ -265,6 +274,7 @@ def convert_cmd(
     no_artwork: bool,
     repair_grid: bool,
     grid_mode: str,
+    incremental: bool,
 ) -> None:
     """Convert a rekordbox USB export into an Engine Library on the same drive.
 
@@ -307,11 +317,17 @@ def convert_cmd(
 
     report = ConversionReport()
     try:
+        art_cache = None
+        if incremental and not no_artwork:
+            from rb2engine.writer.carry import artwork_cache
+
+            art_cache = artwork_cache(drive / "Engine Library")
         library = reader_library.read_library(
             drive,
             with_anlz=True,
             with_artwork=not no_artwork,
             on_progress=progress,
+            artwork_cache=art_cache,
         )
 
         if dry_run:
@@ -339,6 +355,7 @@ def convert_cmd(
             database_uuid=database_uuid,
             with_artwork=not no_artwork,
             on_progress=progress,
+            incremental=incremental,
         )
     except UnsupportedFormatError as exc:
         progress.close()
