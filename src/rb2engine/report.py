@@ -251,6 +251,9 @@ class ConversionReport:
     grid_repair: dict[str, Any] | None = None
     # Set by build_library when --incremental was requested (writer.carry).
     incremental: dict[str, Any] | None = None
+    # Set by build_library for an incremental run with the "needs analysis"
+    # playlist enabled: name, created, skipped_reason, tracks [{engine_id, path}].
+    analysis_playlist: dict[str, Any] | None = None
 
     def add_skip(
         self,
@@ -329,6 +332,7 @@ class ConversionReport:
             "key_analysis": self.key_analysis,
             "grid_repair": self.grid_repair,
             "incremental": self.incremental,
+            "analysis_playlist": self.analysis_playlist,
             "fatal": self.fatal,
             "fatal_message": self.fatal_message,
             "provenance": (
@@ -389,6 +393,15 @@ class ConversionReport:
                 )
             else:
                 lines.append(f"Incremental:       not used, full rebuild ({inc.get('reason')})")
+        if self.analysis_playlist is not None:
+            ap = self.analysis_playlist
+            if ap["created"]:
+                lines.append(
+                    f"Needs analysis:    {len(ap['tracks'])} track(s) in playlist "
+                    f"{ap['name']!r}; select all and Analyze in Engine DJ"
+                )
+            else:
+                lines.append(f"Needs analysis:    no playlist ({ap['skipped_reason']})")
         if self.path_base is not None:
             lines.append(f"path_base:         {self.path_base}")
         if self.fatal:

@@ -11,10 +11,12 @@ Status as of 2026-12-18. Branch `feature/ratings-incremental` on
 | `Track.pdbImportKey` = rekordbox track id | Done, unit-tested |
 | `verify` checks rating + pdbImportKey | Done |
 | `convert --incremental` (stable ids, carried waveforms, reused artwork) | Done, unit + end-to-end tested on a synthetic stick, **not yet checked on hardware** |
-| Analysis after conversion | Researched only, not started (see *Next steps*) |
+| `~converted` "needs analysis" playlist (`--incremental` only) | Done, unit + CLI tested, **not yet checked on hardware** |
+| Automatic analysis after conversion (`convert --waveforms`) | Researched only, not started (see *Next steps*) |
 
-Test suite: 1086 passed, 15 skipped, 3 failed. The 3 failures fail identically on
-the untouched base commit `cf5eec2` (see *Known pre-existing failures*).
+Test suite: 1101 passed, 15 skipped, 1 failed (`test_grid_repair.py::
+test_runtime_assets_spectrogram_peaks_and_silence`, which also fails without
+this branch's changes; see *Known pre-existing failures*).
 
 ## Commits
 
@@ -192,6 +194,37 @@ The project does **not** use `ruff format`; running it reformats unrelated code.
 4. A real library at scale (thousands of tracks): run time vs full rebuild.
 
 Back up the stick (`Engine Library/` + `PIONEER/`) before each test.
+
+## 3. `~converted` "needs analysis" playlist
+
+`convert --incremental` (default on; `--no-analysis-playlist` to skip,
+`--analysis-playlist-name` to rename) adds a top-level playlist, placed last,
+with every track the new m.db has no `overviewWaveFormData` for, ordered by
+Engine `Track.id`. The user selects all and runs *Analyze* in Engine DJ; Engine
+stores the waveform, the next incremental run carries it (state stamp +
+unchanged size/mtime), so analysed tracks leave the list and it disappears.
+
+- Only "no waveform" decides membership. Missing grid/key would never clear,
+  because rekordbox values overwrite what Engine works out on every run.
+- Not created for a full conversion, for `--incremental` that fell back to a
+  full rebuild, when nothing needs analysis, or when rekordbox has a
+  top-level playlist with the same name (logged, reported, user's list kept).
+- Written through `insert_playlists` as an extra `SourcePlaylist` (negative
+  `rb_id`, `sort_order` one past the top-level maximum), so the existing
+  intent check covers it. Its row carries `GENERATED_LAST_EDIT_TIME`
+  (`1970-01-01 00:00:01`); `verify` uses that marker to list it as generated,
+  leaves it out of `playlist_count`, and still checks its chain and members.
+- `counters.playlists_converted` excludes it; report section
+  `analysis_playlist` = `{name, created, skipped_reason, tracks: [{engine_id, path}]}`.
+- `build_library(analysis_playlist_name=None)` is the API default (off); the
+  CLI passes `~converted` unless `--no-analysis-playlist`.
+- Tests: `tests/unit/test_analysis_playlist.py` (13).
+
+Hardware checks to add to the list above:
+5. `~converted` shows last on the player and in Engine DJ Desktop, also when
+   sorted alphabetically.
+6. *Analyze* on it adds waveforms without changing rekordbox's grid or key.
+7. After analysing, `convert --incremental` drops those tracks from it.
 
 ## Known pre-existing failures (not caused by this branch)
 

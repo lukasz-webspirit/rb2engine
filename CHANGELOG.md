@@ -16,6 +16,14 @@
   publish: per-track Engine id, rekordbox id, file size/mtime and artwork key.
 - Report section `incremental` (mode, reason, kept/new/removed tracks,
   waveforms carried, artwork reused).
+- `convert --incremental` adds a `~converted` playlist, last among top-level
+  playlists, holding the tracks with no overview waveform (new or changed
+  audio) so they can be analysed in Engine DJ. Not created by full conversions,
+  by an incremental run that falls back to a full rebuild, when nothing needs
+  analysis, or when rekordbox has a top-level playlist of the same name.
+  `--no-analysis-playlist` turns it off; `--analysis-playlist-name` renames it.
+  Report section `analysis_playlist`; `verify` recognises the playlist by its
+  `lastEditTime` marker (`1970-01-01 00:00:01`) and still checks its chain.
 
 ### Fixed
 

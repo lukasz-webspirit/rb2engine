@@ -24,12 +24,12 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from rb2engine.errors import FatalError
-from rb2engine.ir import SourceArtwork, SourceLibrary
+from rb2engine.ir import SourceArtwork, SourceLibrary, SourcePlaylist
 from rb2engine.ir_engine import EngineTrack
 from rb2engine.playlist_check import compare_playlists
 from rb2engine.progress import ProgressCallback, phase_callback
@@ -167,6 +167,7 @@ def build_library(
     backup_existing: bool = False,
     allow_existing: bool = True,
     incremental: bool = False,
+    analysis_playlist_name: str | None = None,
 ) -> Path:
     """Orchestrate a full m.db write and return the final m.db path.
 
@@ -176,6 +177,13 @@ def build_library(
     existing tracks keep their Engine ids, and unchanged audio keeps its
     overview waveform and artwork. It falls back to a full rebuild, recorded in
     ``report.incremental``, when the existing library cannot be used.
+
+    *analysis_playlist_name*, with *incremental*, adds a top-level playlist of
+    that name, placed last, holding every track left without an overview
+    waveform (new or changed audio) so it can be analysed in Engine DJ. It is
+    not created when the run turns out to be a full rebuild, when nothing needs
+    analysis, or when rekordbox already has a top-level playlist of that name.
+    The outcome is recorded in ``report.analysis_playlist``.
 
     *on_progress* is an optional ``(phase, done, total)`` sink; ``total <= 0``
     marks a phase whose size is not known in advance.
@@ -200,6 +208,7 @@ def build_library(
             on_progress=on_progress,
             library_existed=library_existed,
             incremental=incremental,
+            analysis_playlist_name=analysis_playlist_name,
         )
 
 
@@ -248,6 +257,7 @@ def _build_library_locked(
     with_artwork: bool = True,
     on_progress: ProgressCallback | None = None,
     incremental: bool = False,
+    analysis_playlist_name: str | None = None,
 ) -> Path:
     """Orchestrate a full m.db write and return the final m.db path.
 
@@ -470,14 +480,29 @@ def _build_library_locked(
         # --- playlists ---------------------------------------------------------
         if on_progress is not None:
             on_progress("playlists", 0, 0)
+        playlists_to_write = list(lib.playlists)
+        generated: frozenset[int] = frozenset()
+        if incremental and analysis_playlist_name is not None:
+            analysis, report.analysis_playlist = _analysis_playlist(
+                conn,
+                lib.playlists,
+                track_id_map or {},
+                analysis_playlist_name,
+                full_rebuild=prior is None,
+            )
+            if analysis is not None:
+                playlists_to_write.append(analysis)
+                generated = frozenset({analysis.rb_id})
         intended_playlists: dict[int, Sequence[int]] = {}
         n_playlists = insert_playlists(
             conn,
-            lib.playlists,
+            playlists_to_write,
             track_id_map=track_id_map or {},
             intended_out=intended_playlists,
+            generated=generated,
         )
-        report.counters.playlists_converted = n_playlists
+        # Counts what came from rekordbox, so it still matches playlists_read.
+        report.counters.playlists_converted = n_playlists - len(generated)
 
         # --- integrity (G4) before swap ----------------------------------------
         _finalize(conn)
@@ -719,6 +744,69 @@ def _carry_waveforms(
         )
         carried += 1
     return carried
+
+
+def _analysis_playlist(
+    conn: sqlite3.Connection,
+    playlists: Sequence[SourcePlaylist],
+    track_id_map: Mapping[int, int],
+    name: str,
+    *,
+    full_rebuild: bool,
+) -> tuple[SourcePlaylist | None, dict[str, Any]]:
+    """The "needs analysis" playlist for an incremental run, and its report entry.
+
+    A track belongs in it when the new database has no overview waveform for
+    it: new audio, or audio whose (size, mtime) changed so its waveform was not
+    carried. Once Engine DJ analyses it, Engine stores the waveform, the next
+    incremental run carries it, and the track drops out. Missing grids or keys
+    are deliberately not criteria: rekordbox stays the source of truth for
+    those, so such tracks would never leave the list.
+
+    The playlist sorts after every top-level rekordbox playlist (its
+    ``sort_order`` is one past theirs) and gets a negative ``rb_id``, which no
+    rekordbox playlist uses.
+    """
+    info: dict[str, Any] = {
+        "name": name,
+        "created": False,
+        "skipped_reason": None,
+        "tracks": [],
+    }
+    if full_rebuild:
+        info["skipped_reason"] = "full rebuild: every track needs analysis"
+        return None, info
+    if any(pl.parent_rb_id == 0 and pl.name == name for pl in playlists):
+        info["skipped_reason"] = (
+            f"rekordbox already has a top-level playlist named {name!r}; "
+            "rename it or pass --analysis-playlist-name"
+        )
+        logger.warning("not creating the analysis playlist: %s", info["skipped_reason"])
+        return None, info
+
+    rb_of = {engine_id: rb_id for rb_id, engine_id in track_id_map.items()}
+    rows = conn.execute(
+        "SELECT t.id, t.path FROM Track t "
+        "LEFT JOIN PerformanceData p ON p.trackId = t.id "
+        "WHERE p.overviewWaveFormData IS NULL ORDER BY t.id"
+    ).fetchall()
+    pending = [(int(engine_id), str(path)) for engine_id, path in rows if engine_id in rb_of]
+    info["tracks"] = [{"engine_id": eid, "path": path} for eid, path in pending]
+    if not pending:
+        info["skipped_reason"] = "no track needs analysis"
+        return None, info
+
+    info["created"] = True
+    top_level = [pl.sort_order for pl in playlists if pl.parent_rb_id == 0]
+    playlist = SourcePlaylist(
+        rb_id=min([0, *(pl.rb_id for pl in playlists)]) - 1,
+        parent_rb_id=0,
+        name=name,
+        sort_order=max([0, *top_level]) + 1,
+        is_folder=False,
+        track_rb_ids=[rb_of[eid] for eid, _ in pending],
+    )
+    return playlist, info
 
 
 def _read_prior_identity(

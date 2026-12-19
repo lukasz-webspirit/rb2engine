@@ -262,6 +262,22 @@ def _emit_report(
         "Falls back to a full rebuild when the existing library cannot be used."
     ),
 )
+@click.option(
+    "--analysis-playlist/--no-analysis-playlist",
+    default=True,
+    show_default=True,
+    help=(
+        "With --incremental: add a last top-level playlist holding the tracks "
+        "that still need analysis in Engine DJ (no overview waveform). "
+        "Never created by a full conversion."
+    ),
+)
+@click.option(
+    "--analysis-playlist-name",
+    default="~converted",
+    show_default=True,
+    help="Title of the --analysis-playlist playlist.",
+)
 @click.pass_context
 def convert_cmd(
     ctx: click.Context,
@@ -275,6 +291,8 @@ def convert_cmd(
     repair_grid: bool,
     grid_mode: str,
     incremental: bool,
+    analysis_playlist: bool,
+    analysis_playlist_name: str,
 ) -> None:
     """Convert a rekordbox USB export into an Engine Library on the same drive.
 
@@ -286,6 +304,8 @@ def convert_cmd(
     """
     if drive is None:
         raise click.UsageError("DRIVE is required (the mount point of the stick)")
+    if not analysis_playlist_name.strip():
+        raise click.UsageError("--analysis-playlist-name must not be empty")
 
     # Imported lazily so `--help` and `--version` stay fast and do not pull in
     # the parser/writer stack.
@@ -356,6 +376,7 @@ def convert_cmd(
             with_artwork=not no_artwork,
             on_progress=progress,
             incremental=incremental,
+            analysis_playlist_name=analysis_playlist_name if analysis_playlist else None,
         )
     except UnsupportedFormatError as exc:
         progress.close()
@@ -397,6 +418,12 @@ def convert_cmd(
         f"converted {counters.tracks_converted} tracks and "
         f"{counters.playlists_converted} playlists -> {m_db}"
     )
+    analysis = report.analysis_playlist
+    if analysis is not None and analysis["created"]:
+        click.echo(
+            f"{len(analysis['tracks'])} track(s) need analysis: open playlist "
+            f"{analysis['name']!r} in Engine DJ, select all and choose Analyze"
+        )
     if counters.tracks_skipped:
         click.echo(f"{counters.tracks_skipped} track(s) skipped — see the report")
         ctx.exit(1)
