@@ -62,6 +62,24 @@ are available in the collapsed **Report**. The JSON report is written under
 `Engine Library/rb2engine-report.json`. Verification is a mechanical comparison;
 check actual playback on your equipment before a show.
 
+## Updating a converted drive
+
+When the drive already has an Engine library, the app shows **Update existing
+library (keep ids and waveforms)**. It is off by default; with it off, every
+conversion rebuilds the library from scratch. With it on, the app runs the same
+update as `rb2engine convert --incremental`: tracks keep their Engine ids, and
+overview waveforms and artwork are kept for audio files that have not changed.
+The existing `m.db` is still backed up first.
+
+Under it, **Create ~converted playlist of tracks to analyse** (on by default)
+adds a playlist, placed last, holding the tracks that have no overview waveform
+yet. In Engine DJ, open it, select all and choose *Analyze* (not *Re-analyze*,
+which replaces rekordbox's grid and key). After the next update the analysed
+tracks drop out, and the playlist disappears once nothing is left. It is not
+created when **Fill Engine overview waveforms** is on, because the app then
+generates the missing waveforms itself, or when the update falls back to a full
+rebuild; the **Report** says why.
+
 Enable **Fill Engine overview waveforms** to generate 1,024-point three-band and
 RGB whole-track overviews after conversion. The Windows x64 and macOS ARM64
 packages include FFmpeg, the AAC reader and the waveform processor; no compiler,

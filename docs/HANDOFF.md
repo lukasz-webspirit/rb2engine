@@ -14,7 +14,7 @@ Status as of 2026-12-18. Branch `feature/ratings-incremental` on
 | `~converted` "needs analysis" playlist (`--incremental` only) | Done, unit + CLI tested, **not yet checked on hardware** |
 | Automatic analysis after conversion (`convert --waveforms`) | Researched only, not started (see *Next steps*) |
 
-Test suite: 1101 passed, 15 skipped, 1 failed (`test_grid_repair.py::
+Test suite: 1105 passed, 15 skipped, 1 failed (`test_grid_repair.py::
 test_runtime_assets_spectrogram_peaks_and_silence`, which also fails without
 this branch's changes; see *Known pre-existing failures*).
 
@@ -219,6 +219,15 @@ unchanged size/mtime), so analysed tracks leave the list and it disappears.
 - `build_library(analysis_playlist_name=None)` is the API default (off); the
   CLI passes `~converted` unless `--no-analysis-playlist`.
 - Tests: `tests/unit/test_analysis_playlist.py` (13).
+- Desktop app: "Update existing library" checkbox (off by default, only when
+  the drive has an Engine library) → `build_library(incremental=True)` with the
+  reader's artwork cache; "Create ~converted playlist" under it (on by
+  default). The playlist is skipped when "Fill Engine overview waveforms" is
+  on, since the fill runs after the build and would leave the list stale.
+  `DesktopService.convert_drive(..., incremental=False, analysis_playlist=True)`;
+  result gains `incremental` and `analysis_playlist`. Default name lives in
+  `playlist_naming.DEFAULT_ANALYSIS_PLAYLIST_NAME`. Tests in
+  `tests/unit/test_desktop.py`.
 
 Hardware checks to add to the list above:
 5. `~converted` shows last on the player and in Engine DJ Desktop, also when

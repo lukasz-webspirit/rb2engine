@@ -19,6 +19,7 @@ import click
 from rb2engine import __version__
 from rb2engine.errors import FatalError, UnsupportedFormatError
 from rb2engine.logging import configure_logging, log_event
+from rb2engine.playlist_naming import DEFAULT_ANALYSIS_PLAYLIST_NAME
 from rb2engine.waveforms_cli import waveforms
 
 if TYPE_CHECKING:  # import only for typing — keeps CLI startup light
@@ -274,7 +275,7 @@ def _emit_report(
 )
 @click.option(
     "--analysis-playlist-name",
-    default="~converted",
+    default=DEFAULT_ANALYSIS_PLAYLIST_NAME,
     show_default=True,
     help="Title of the --analysis-playlist playlist.",
 )

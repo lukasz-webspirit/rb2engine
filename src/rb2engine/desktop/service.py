@@ -13,6 +13,7 @@ from typing import Any
 
 from rb2engine import __version__
 from rb2engine.errors import FatalError
+from rb2engine.playlist_naming import DEFAULT_ANALYSIS_PLAYLIST_NAME as ANALYSIS_PLAYLIST_NAME
 from rb2engine.reader.library import read_library
 from rb2engine.report import REPORT_FILENAME, ConversionReport, append_journal
 from rb2engine.writer.build import build_library
@@ -117,6 +118,7 @@ class DesktopService:
         self, artwork: bool, confirmed: bool, replace: bool, fill_keys: bool = False,
         fill_waveforms: bool = False,
         repair_grid: bool = False, grid_mode: str = "strict",
+        incremental: bool = False, analysis_playlist: bool = True,
     ) -> dict[str, Any]:
         with self._lock:
             if self._inspection is None:
@@ -130,7 +132,10 @@ class DesktopService:
             return self._start(
                 "convert",
                 lambda: self._convert(checked, artwork, replace, fill_keys, fill_waveforms,
-                                      repair_grid, grid_mode),
+                                      repair_grid, grid_mode,
+                                      # Updating needs a library to update.
+                                      incremental and bool(checked["existing"]),
+                                      analysis_playlist),
             )
 
     def fill_waveforms(self, confirmed: bool) -> dict[str, Any]:
@@ -219,13 +224,19 @@ class DesktopService:
         self, checked: dict[str, Any], artwork: bool, replace: bool, fill_keys: bool,
         fill_waveforms: bool = False,
         repair_grid: bool = False, grid_mode: str = "strict",
+        incremental: bool = False, analysis_playlist: bool = True,
     ) -> None:
         root = Path(checked["path"])
         engine = root / "Engine Library"
         if (engine / "Database2" / "m.db").exists() and not replace:
             raise FatalError("An Engine database appeared after inspection. Inspect again.")
+        art_cache = None
+        if incremental and artwork:
+            from rb2engine.writer.carry import artwork_cache
+
+            art_cache = artwork_cache(engine)
         library = read_library(root, with_anlz=True, with_artwork=artwork,
-                               on_progress=self._progress)
+                               on_progress=self._progress, artwork_cache=art_cache)
         if library.fingerprint is None or library.fingerprint.sha256 != checked["sha256"]:
             with self._lock:
                 self._inspection = None
@@ -259,12 +270,25 @@ class DesktopService:
             )
             validate_inputs(library, report.grid_repair)
         self._progress("building library", 0, 0)
+        # Filling waveforms below leaves nothing for Engine DJ to analyse, and
+        # the playlist would list tracks that have waveforms by then.
+        playlist_name = (
+            ANALYSIS_PLAYLIST_NAME if incremental and analysis_playlist and not fill_waveforms
+            else None
+        )
         database = build_library(library, drive_root=root, report=report,
                                  with_artwork=artwork, on_progress=self._progress,
                                  backup_existing=True, allow_existing=replace,
-                                 target_schema=(3, 0, 2) if fill_waveforms else None)
+                                 target_schema=(3, 0, 2) if fill_waveforms else None,
+                                 incremental=incremental,
+                                 analysis_playlist_name=playlist_name)
         notices = list(library.warnings)
         analysis_text = ""
+        if incremental and analysis_playlist and fill_waveforms:
+            analysis_text += (
+                f"\n{ANALYSIS_PLAYLIST_NAME!r} not created: missing waveforms are filled "
+                "instead.\n"
+            )
         if report.grid_repair is not None:
             grid = report.grid_repair
             if grid["failed"]:
@@ -295,7 +319,9 @@ class DesktopService:
         self._update(status="warning" if attention else "complete", summary=summary,
                      result={"database": str(database), "report": report_path,
                              "counters": counters, "verified": None,
-                             "grid_repair": report.grid_repair},
+                             "grid_repair": report.grid_repair,
+                             "incremental": report.incremental,
+                             "analysis_playlist": report.analysis_playlist},
                      details=report.render_text() + analysis_text + "\n\n" + "\n".join(notices))
         if fill_waveforms:
             from rb2engine.desktop.waveforms import describe, fill

@@ -24,6 +24,10 @@
   `--no-analysis-playlist` turns it off; `--analysis-playlist-name` renames it.
   Report section `analysis_playlist`; `verify` recognises the playlist by its
   `lastEditTime` marker (`1970-01-01 00:00:01`) and still checks its chain.
+- Desktop app: **Update existing library (keep ids and waveforms)** (off by
+  default, shown when the drive already has an Engine library) runs the
+  incremental update, with **Create ~converted playlist of tracks to analyse**
+  under it (on by default; skipped when waveforms are filled).
 
 ### Fixed
 
