@@ -1,7 +1,10 @@
-# Handoff: rating fix + `convert --incremental`
+# Handoff: rating fix, `convert --incremental` and the `~converted` playlist
 
-Status as of 2026-12-18. Branch `feature/ratings-incremental` on
-`lukasz-webspirit/rb2engine`, based on shizuon/rb2engine v0.8.0 (`cf5eec2`).
+Status as of 2026-12-19. Branch `feature/ratings-incremental` on
+`lukasz-webspirit/rb2engine`, based on shizuon/rb2engine v0.8.0 (`cf5eec2`),
+pushed. Open PR: https://github.com/lukasz-webspirit/rb2engine/pull/1 (into the
+fork's `main`; description covers all commits and has the pre-merge checklist).
+Nothing has been sent to shizuon/rb2engine.
 
 ## TL;DR
 
@@ -12,6 +15,7 @@ Status as of 2026-12-18. Branch `feature/ratings-incremental` on
 | `verify` checks rating + pdbImportKey | Done |
 | `convert --incremental` (stable ids, carried waveforms, reused artwork) | Done, unit + end-to-end tested on a synthetic stick, **not yet checked on hardware** |
 | `~converted` "needs analysis" playlist (`--incremental` only) | Done, unit + CLI tested, **not yet checked on hardware** |
+| Desktop app: "Update existing library" + "Create ~converted playlist" checkboxes | Done, service + render tested; app launched once for a visual check, **user feedback pending** |
 | Automatic analysis after conversion (`convert --waveforms`) | Researched only, not started (see *Next steps*) |
 
 Test suite: 1105 passed, 15 skipped, 1 failed (`test_grid_repair.py::
@@ -22,6 +26,9 @@ this branch's changes; see *Known pre-existing failures*).
 
 1. `3530f2f` fix: write ratings on Engine's 0-100 scale and store rekordbox ids
 2. `909a5b5` feat: add convert --incremental (stable ids, carried waveforms and artwork)
+3. `ac5b17b` docs: add handoff for the rating fix and --incremental
+4. `ea192bf` feat: add ~converted "needs analysis" playlist to convert --incremental
+5. `ee1ed40` feat(desktop): add library update and ~converted playlist options
 
 ## 1. Rating fix
 
@@ -155,10 +162,11 @@ existing test doubles with the old signature keep working.
 ## How to run
 
 ```bash
-uv sync --dev
-uv run pytest -q                       # expect 3 pre-existing failures
+uv sync --all-extras --dev             # --all-extras pulls pywebview for the desktop app
+uv run pytest -q                       # expect 1 pre-existing failure (grid repair)
 uv run ruff check src tests
 uv run mypy src
+uv run rb2engine-gui                   # desktop app
 
 # end user
 uv tool install --force --python 3.12 \
@@ -169,6 +177,19 @@ rb2engine verify /Volumes/RB64
 ```
 
 The project does **not** use `ruff format`; running it reformats unrelated code.
+
+`uv` is not on the plain shell PATH on this machine; it comes from devbox
+(`devbox shell`, which also syncs and activates `.venv`). Outside devbox, call
+`.venv/bin/python -m pytest`, `.venv/bin/rb2engine-gui`, or
+`.devbox/nix/profile/default/bin/uv` with `UV_PROJECT_ENVIRONMENT=$PWD/.venv`.
+
+To see the desktop "Update" checkbox you need a drive that already has an
+Engine library. A synthetic one-track stick:
+
+```bash
+.venv/bin/python -c "from pathlib import Path; from tests.desktop_fixture import make_drive; make_drive(Path('/tmp/test-stick'))"
+.venv/bin/rb2engine convert /tmp/test-stick --no-artwork
+```
 
 ## Verification done
 
@@ -235,9 +256,30 @@ Hardware checks to add to the list above:
 6. *Analyze* on it adds waveforms without changing rekordbox's grid or key.
 7. After analysing, `convert --incremental` drops those tracks from it.
 
+Desktop window checks (launched once on a test stick; the user closed it
+without converting and has not reported back yet):
+8. "Update existing library" is shown only for a drive with a library, unticked.
+9. Ticking it reveals the playlist checkbox (ticked) and the *Analyze* hint;
+   ticking "Fill Engine overview waveforms" greys it out and swaps the hint.
+10. The confirm dialog says "backed up and updated" when Update is ticked.
+11. The report shows the "Needs analysis" line; EN/中文 switch covers new text.
+
+### Decisions made with the user
+
+- Playlist over a `/*converted*/` comment marker: no edits to rekordbox data,
+  one-click select-all in Engine DJ.
+- Membership = "no overview waveform", not "imported in the last run", so a
+  second convert before analysing loses nothing and the list empties itself.
+- Name `~converted`, placed last via `nextListId` and sorting last by name.
+- On by default with `--incremental`; never on full conversions (every track
+  needs analysis then, so the list is pointless).
+- Desktop: Update off by default until the hardware checks pass.
+
 ## Known pre-existing failures (not caused by this branch)
 
-Fail identically on `cf5eec2`:
+Fail identically on `cf5eec2`. On this machine only
+`test_runtime_assets_spectrogram_peaks_and_silence` still fails (grid-repair
+runtime assets missing); the other two pass:
 - `tests/unit/test_blobs.py::test_golden_byte_identity_roundtrip[beatData-…]`
   (golden beatData blob differs at byte 11)
 - `tests/unit/test_grid_repair.py::test_runtime_assets_spectrogram_peaks_and_silence`
@@ -263,17 +305,18 @@ Fail identically on `cf5eec2`:
 1. **Hardware checks** above, then merge into `main`.
 2. **Report the rating bug upstream** to shizuon/rb2engine and jrgutier/rb2engine
    (small, self-contained: commit `3530f2f`).
-3. **`convert --waveforms`**: run `waveforms prepare` + publish after a
-   successful convert, only for tracks without a carried waveform (use
-   `report.incremental` / state to pick them). This is the practical "analysis
-   after conversion": Engine DJ Desktop has no command line or API to trigger
-   analysis, and Engine OS cannot bulk-analyse on device.
-4. **"Needs analysis" list** in the report: tracks without grid, key or waveform,
-   for manual *Analyze* (not *Re-analyze*, which overwrites keys/grids) in
-   Engine DJ Desktop.
-5. Optional `--keep-engine-ratings` (keep Engine's rating when rekordbox has 0)
+3. **Desktop window feedback** (checks 8–11 above); adjust layout/wording.
+4. **`convert --waveforms`**: run `waveforms prepare` + publish after a
+   successful convert, only for the tracks in `report.analysis_playlist`
+   (no waveform after the carry). Automatic alternative to `~converted`:
+   Engine DJ Desktop has no command line or API to trigger analysis, and
+   Engine OS cannot bulk-analyse on device. The desktop app already does this
+   for all empty waveforms via "Fill Engine overview waveforms".
+5. Done: the "needs analysis" list became the `~converted` playlist and the
+   `analysis_playlist` report section.
+6. Optional `--keep-engine-ratings` (keep Engine's rating when rekordbox has 0)
    or a general `--keep-engine-edits` keyed on `lastEditTime` > last publish.
-6. Optional experimental `--let-engine-analyse` (`isAnalyzed=0`,
+7. Optional experimental `--let-engine-analyse` (`isAnalyzed=0`,
    `isBeatGridLocked=1`) only for tracks with no rekordbox grid, after a
    hardware test shows Engine respects the lock.
 
