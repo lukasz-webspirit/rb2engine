@@ -437,3 +437,24 @@ def test_parallel_check_stops_on_fatal_error(library, monkeypatch):
     mock_detector(monkeypatch, [], FatalError("Audio changed during grid analysis"))
     with pytest.raises(FatalError, match="Audio changed"):
         repair.repair_library(library, workers=3)
+
+
+def test_grid_workers_flag_reaches_repair(library, monkeypatch):
+    seen = []
+    real = repair.repair_library
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("workers"))
+        return real(*args, **kwargs)
+
+    mock_detector(monkeypatch, predictions(library.tracks[1]))
+    monkeypatch.setattr(repair, "repair_library", spy)
+    runner = CliRunner()
+    root = str(library.drive_root)
+    result = runner.invoke(main, ["convert", root, "--repair-grid", "--grid-workers", "2"])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(main, ["convert", root, "--repair-grid"])
+    assert result.exit_code == 0, result.output
+    assert seen == [2, None]
+    result = runner.invoke(main, ["convert", root, "--repair-grid", "--grid-workers", "0"])
+    assert result.exit_code == 2

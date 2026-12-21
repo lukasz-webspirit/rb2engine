@@ -73,6 +73,12 @@ rb2engine convert /path/to/USB --repair-grid --grid-mode strict
 rb2engine convert /path/to/USB --repair-grid --grid-mode majority
 ```
 
+`--grid-workers N` sets how many tracks are checked at once (default
+`min(4, CPU cores / 2)`). More workers overlap audio decoding with inference;
+the model itself barely speeds up across cores. Results do not depend on N.
+Tracks whose audio and source grid are unchanged since the last grid repair
+reuse its result instead of being analysed again.
+
 `--dry-run` never loads the model or analyzes audio. Default conversion does not
 load the model either. Verification replays the recorded shifts; it does not
 rerun inference. Source installs need the extra to verify a repaired library.

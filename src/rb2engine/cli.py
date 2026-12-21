@@ -253,6 +253,8 @@ def _emit_report(
               help="Experimental: repair fixed-tempo grid offsets using offline beat detection.")
 @click.option("--grid-mode", type=click.Choice(["strict", "majority"]), default="strict",
               show_default=True, help="Grid repair agreement: all 3 passages or any 2.")
+@click.option("--grid-workers", type=click.IntRange(1, 32), default=None,
+              help="Tracks checked at once by --repair-grid (default: min(4, CPU cores / 2)).")
 @click.pass_context
 def convert_cmd(
     ctx: click.Context,
@@ -265,6 +267,7 @@ def convert_cmd(
     no_artwork: bool,
     repair_grid: bool,
     grid_mode: str,
+    grid_workers: int | None,
 ) -> None:
     """Convert a rekordbox USB export into an Engine Library on the same drive.
 
@@ -332,6 +335,7 @@ def convert_cmd(
             library, report.grid_repair = repair_library(
                 library, mode=grid_mode, on_progress=progress,
                 previous=load_previous_record(Path(drive) / "Engine Library"),
+                workers=grid_workers,
             )
             validate_inputs(library, report.grid_repair)
 
