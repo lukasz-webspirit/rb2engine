@@ -10,6 +10,7 @@ import hashlib
 import json
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,9 @@ def peaks(logits: np.ndarray) -> np.ndarray:
 
 
 class BeatDetector:
-    def __init__(self) -> None:
+    """Thread-safe: one session serves concurrent analyze() calls."""
+
+    def __init__(self, threads: int = 2) -> None:
         try:
             import onnxruntime as ort
         except ImportError as exc:
@@ -62,13 +65,15 @@ class BeatDetector:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise FatalError("Cannot read grid repair model files; reinstall.") from exc
         options = ort.SessionOptions()
-        options.intra_op_num_threads = 2
+        options.intra_op_num_threads = threads
         options.inter_op_num_threads = 1
         self.session = ort.InferenceSession(
             str(ASSETS / "small0.onnx"),
             options,
             providers=["CPUExecutionProvider"],
         )
+        self._aac_lock = threading.Lock()
+        self._aac_reader: Path | None = None
         with np.load(ASSETS / "frontend.npz", allow_pickle=False) as frontend:
             self.window = frontend["window"]
             self.mel = frontend["mel"]
@@ -115,13 +120,25 @@ class BeatDetector:
             downbeat = np.unique([beat[np.argmin(abs(beat - time))] for time in downbeat])
         return beat, downbeat
 
+    def aac_reader(self) -> Path:
+        """Resolve (and on source installs compile) the AAC helper once, not per worker."""
+        with self._aac_lock:
+            if self._aac_reader is None:
+                from rb2engine.overviews.aac_backend import build
+
+                self._aac_reader, _ = build()
+            return self._aac_reader
+
     def analyze(self, path: Path, sample_rate: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Use the same decoded sample clock as Engine overview generation."""
-        from rb2engine.overviews.decoder import decode, executable
+        from rb2engine.overviews.decoder import decode, executable, probe
         from rb2engine.overviews.runtime import subprocess_options
 
         with tempfile.TemporaryDirectory(prefix="rb2engine-grid-") as scratch:
-            audio = decode(path, Path(scratch))
+            metadata = probe(path)
+            streams = metadata.get("streams") or [{}]
+            aac = self.aac_reader() if streams[0].get("codec_name") == "aac" else None
+            audio = decode(path, Path(scratch), metadata=metadata, aac_reader=aac)
             try:
                 if audio.rate != sample_rate:
                     raise ValueError("Source and decoded sample rates disagree")

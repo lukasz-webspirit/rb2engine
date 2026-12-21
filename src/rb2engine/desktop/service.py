@@ -117,7 +117,13 @@ class DesktopService:
         self, artwork: bool, confirmed: bool, replace: bool, fill_keys: bool = False,
         fill_waveforms: bool = False,
         repair_grid: bool = False, grid_mode: str = "strict",
+        grid_workers: int | None = None,
     ) -> dict[str, Any]:
+        # The renderer sends null for "Auto"; anything else must be a sane count.
+        if grid_workers is not None and (
+            type(grid_workers) is not int or not 1 <= grid_workers <= 32
+        ):
+            return {"ok": False, "error": "invalid_grid_workers"}
         with self._lock:
             if self._inspection is None:
                 return {"ok": False, "error": "inspect_first"}
@@ -130,7 +136,7 @@ class DesktopService:
             return self._start(
                 "convert",
                 lambda: self._convert(checked, artwork, replace, fill_keys, fill_waveforms,
-                                      repair_grid, grid_mode),
+                                      repair_grid, grid_mode, grid_workers),
             )
 
     def fill_waveforms(self, confirmed: bool) -> dict[str, Any]:
@@ -219,6 +225,7 @@ class DesktopService:
         self, checked: dict[str, Any], artwork: bool, replace: bool, fill_keys: bool,
         fill_waveforms: bool = False,
         repair_grid: bool = False, grid_mode: str = "strict",
+        grid_workers: int | None = None,
     ) -> None:
         root = Path(checked["path"])
         engine = root / "Engine Library"
@@ -252,10 +259,16 @@ class DesktopService:
                 self._update(summary=None)
                 raise FatalError("The export changed during key analysis. Inspect it again.")
         if repair_grid:
-            from rb2engine.gridrepair.repair import repair_library, validate_inputs
+            from rb2engine.gridrepair.repair import (
+                load_previous_record,
+                repair_library,
+                validate_inputs,
+            )
 
             library, report.grid_repair = repair_library(
                 library, mode=grid_mode, on_progress=self._progress,
+                previous=load_previous_record(engine),
+                workers=grid_workers,
             )
             validate_inputs(library, report.grid_repair)
         self._progress("building library", 0, 0)
