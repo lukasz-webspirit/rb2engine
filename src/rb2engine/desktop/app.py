@@ -37,6 +37,7 @@ def _smoke(
         assert not window.evaluate_js("document.querySelector('#repair-grid').checked")
         assert window.evaluate_js("document.querySelector('#grid-options').hidden")
         assert window.evaluate_js("document.querySelector('#grid-mode').value") == "strict"
+        assert window.evaluate_js("document.querySelector('#grid-workers').value") == ""
         if grid_mode:
             window.evaluate_js(
                 "document.querySelector('#repair-grid').click();"

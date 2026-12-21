@@ -11,7 +11,8 @@
 - Grid repair checks up to four tracks at once, overlapping audio decoding with
   inference (about 1.5× faster on a first run). The record is identical
   whatever the number of workers.
-- `convert --grid-workers N` sets the number of grid repair workers.
+- `convert --grid-workers N` sets the number of grid repair workers; the
+  desktop app offers the same as **Tracks at once** (Auto, 1–8).
 
 ## [0.8.0] - 2026-10-17
 

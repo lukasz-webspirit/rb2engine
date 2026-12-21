@@ -458,3 +458,26 @@ def test_grid_workers_flag_reaches_repair(library, monkeypatch):
     assert seen == [2, None]
     result = runner.invoke(main, ["convert", root, "--repair-grid", "--grid-workers", "0"])
     assert result.exit_code == 2
+
+
+def test_desktop_grid_workers_setting(library, monkeypatch):
+    seen = []
+    real = repair.repair_library
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("workers"))
+        return real(*args, **kwargs)
+
+    mock_detector(monkeypatch, predictions(library.tracks[1]))
+    monkeypatch.setattr(repair, "repair_library", spy)
+    service = DesktopService()
+    service.inspect_drive(str(library.drive_root))
+    wait(service)
+    for bad in (0, 33, 2.5, "4", True):
+        result = service.convert_drive(False, True, False, False, False, True, "strict", bad)
+        assert result == {"ok": False, "error": "invalid_grid_workers"}
+    assert service.convert_drive(False, True, False, False, False, True, "strict", 3)["ok"]
+    assert wait(service)["status"] in ("complete", "warning")
+    service.convert_drive(False, True, True, False, False, True, "strict", None)
+    assert wait(service)["status"] in ("complete", "warning")
+    assert seen == [3, None]
