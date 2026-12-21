@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import json
 import math
+import os
 import subprocess
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from itertools import combinations
+from pathlib import Path
 from typing import Any
 
 from rb2engine.errors import FatalError
@@ -206,12 +211,120 @@ def shifted_grid(track: SourceTrack, samples: int, phase: int) -> SourceBeatgrid
     )
 
 
+_REUSABLE = ("corrected", "unchanged", "skipped")  # failures are always retried
+
+
+def default_workers() -> int:
+    # Measured on Apple M5 (10 cores): 2.2 s/track with 1 worker, 1.5 s with 4,
+    # no gain beyond. Workers mostly overlap decoding with inference; the model
+    # itself barely scales across cores.
+    return max(1, min(4, (os.cpu_count() or 1) // 2))
+
+
+def load_previous_record(engine_library: Path) -> dict[str, Any] | None:
+    """The grid repair record of the last published conversion, if any."""
+    from rb2engine.report import REPORT_FILENAME
+
+    try:
+        payload = json.loads((Path(engine_library) / REPORT_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    record = payload.get("grid_repair") if isinstance(payload, dict) else None
+    return record if isinstance(record, dict) else None
+
+
+def _reuse_key(audio_sha256: Any, grid_sha256: Any, sample_rate: Any) -> tuple[Any, Any, Any]:
+    return (audio_sha256, grid_sha256, sample_rate)
+
+
+def reusable_rows(
+    previous: dict[str, Any] | None,
+    identity: dict[str, Any],
+    mode: str,
+) -> dict[tuple[Any, Any, Any], dict[str, Any]]:
+    """Index a previous record's results by audio, source grid and sample rate.
+
+    The cache is a convenience, never trusted for more than a fresh analysis
+    could produce: a mismatched identity discards it whole, and rows whose
+    shift could not have come from assess() are ignored.
+    """
+    current = {"schema": SCHEMA, "policy": POLICY, "mode": mode, **identity}
+    if not isinstance(previous, dict) or any(
+        previous.get(key) != value for key, value in current.items()
+    ):
+        return {}
+    rows = previous.get("tracks")
+    if not isinstance(rows, list):
+        return {}
+    index: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("status") not in _REUSABLE:
+            continue
+        audio, grid, rate = (
+            row.get("audio_sha256"), row.get("source_grid_sha256"), row.get("sample_rate")
+        )
+        if not (isinstance(audio, str) and isinstance(grid, str) and rate in (44100, 48000)):
+            continue
+        if row["status"] == "corrected":
+            samples, phase = row.get("sample_shift"), row.get("bar_phase_shift")
+            if (
+                type(samples) is not int
+                or abs(samples) > rate * MAX_SHIFT_SECONDS
+                or type(phase) is not int
+                or not 0 <= phase <= 3
+                or not isinstance(row.get("time_shift_ms"), (int, float))
+                or not isinstance(row.get("supporting_windows"), list)
+            ):
+                continue
+        index[_reuse_key(audio, grid, rate)] = row
+    return index
+
+
+def _check_track(
+    detector: Any,
+    track: SourceTrack,
+    mode: str,
+    cache: dict[tuple[Any, Any, Any], dict[str, Any]],
+) -> tuple[dict[str, Any], bool]:
+    """One track's row and whether it came from the previous run. Thread-safe."""
+    assert track.resolved_path is not None and track.beatgrid is not None
+    row: dict[str, Any] = {"track_id": track.rb_id}
+    try:
+        before = file_hash(track.resolved_path)
+        grid = grid_digest(track.beatgrid)
+        cached = cache.get(_reuse_key(before, grid, track.sample_rate))
+        if cached is not None:
+            return {**copy.deepcopy(cached), "track_id": track.rb_id}, True
+        passages, clock = detector.analyze(track.resolved_path, track.sample_rate)
+        if file_hash(track.resolved_path) != before:
+            raise FatalError("Audio changed during grid analysis; conversion stopped")
+        row.update(assess(track, passages, mode=mode))
+        row.update(
+            audio_sha256=before,
+            source_grid_sha256=grid,
+            sample_rate=track.sample_rate,
+            clock=clock,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        row.update(status="failed", reason=str(exc))
+    return row, False
+
+
 def repair_library(
     library: SourceLibrary,
     *,
     mode: str = "strict",
     on_progress: ProgressCallback | None = None,
+    previous: dict[str, Any] | None = None,
+    workers: int | None = None,
 ) -> tuple[SourceLibrary, dict[str, Any]]:
+    """Check every eligible track, several at a time.
+
+    ``previous`` is an earlier record (see load_previous_record): tracks whose
+    audio and source grid are byte-identical reuse its result instead of being
+    decoded and analysed again. The record is identical whatever ``workers``
+    is: rows keep the library's track order.
+    """
     from rb2engine.gridrepair.runtime import BeatDetector
 
     if mode not in ("strict", "majority"):
@@ -219,6 +332,7 @@ def repair_library(
     if on_progress:
         on_progress("preparing grid repair", 0, 0)
     detector = BeatDetector()  # Missing/corrupt runtime is fatal before database publication.
+    cache = reusable_rows(previous, detector.identity, mode)
     record: dict[str, Any] = {
         "schema": SCHEMA,
         "policy": POLICY,
@@ -229,42 +343,52 @@ def repair_library(
         "unchanged": 0,
         "skipped": 0,
         "failed": 0,
+        "reused": 0,
     }
     tracks = dict(library.tracks)
-    for done, track in enumerate(library.tracks.values(), 1):
-        if on_progress:
-            on_progress("checking grid alignment", done - 1, len(tracks))
-        reason = eligibility(track)
-        row: dict[str, Any] = {"track_id": track.rb_id, "status": "skipped", "reason": reason}
-        if reason is None:
-            assert track.resolved_path is not None and track.beatgrid is not None
-            try:
-                before = file_hash(track.resolved_path)
-                passages, clock = detector.analyze(track.resolved_path, track.sample_rate)
-                if file_hash(track.resolved_path) != before:
-                    raise FatalError("Audio changed during grid analysis; conversion stopped")
-                row.update(assess(track, passages, mode=mode))
-                row.update(
-                    audio_sha256=before,
-                    source_grid_sha256=grid_digest(track.beatgrid),
-                    sample_rate=track.sample_rate,
-                    clock=clock,
-                )
-                if row["status"] == "corrected":
-                    tracks[track.rb_id] = dataclasses.replace(
-                        track,
-                        adjusted_beatgrid=shifted_grid(
-                            track,
-                            row["sample_shift"],
-                            row["bar_phase_shift"],
-                        ),
-                    )
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                row.update(status="failed", reason=str(exc))
-        record["tracks"].append(row)
-        record[row["status"]] += 1
-        if on_progress:
-            on_progress("checking grid alignment", done, len(tracks))
+    order = list(library.tracks.values())
+    rows: list[dict[str, Any] | None] = [None] * len(order)
+    pending: dict[Future[tuple[dict[str, Any], bool]], int] = {}
+    total = len(order)
+    done = 0
+    if on_progress:
+        on_progress("checking grid alignment", 0, total)
+    pool = ThreadPoolExecutor(
+        max_workers=workers or default_workers(), thread_name_prefix="rb2engine-grid"
+    )
+    try:
+        for position, track in enumerate(order):
+            reason = eligibility(track)
+            if reason is None:
+                pending[pool.submit(_check_track, detector, track, mode, cache)] = position
+            else:
+                rows[position] = {"track_id": track.rb_id, "status": "skipped", "reason": reason}
+                done += 1
+        if on_progress and done:
+            on_progress("checking grid alignment", done, total)
+        remaining = set(pending)
+        while remaining:
+            finished, remaining = wait(remaining, return_when=FIRST_EXCEPTION)
+            for future in finished:
+                checked, reused = future.result()  # FatalError stops the whole check
+                rows[pending[future]] = checked
+                record["reused"] += reused
+                done += 1
+            if on_progress:
+                on_progress("checking grid alignment", done, total)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    for track, result in zip(order, rows, strict=True):
+        assert result is not None
+        record["tracks"].append(result)
+        record[result["status"]] += 1
+        if result["status"] == "corrected":
+            tracks[track.rb_id] = dataclasses.replace(
+                track,
+                adjusted_beatgrid=shifted_grid(
+                    track, result["sample_shift"], result["bar_phase_shift"]
+                ),
+            )
     return dataclasses.replace(library, tracks=tracks), record
 
 

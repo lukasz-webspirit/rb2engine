@@ -336,3 +336,104 @@ def test_actual_audio_model_repairs_authored_grid(tmp_path):
     assert corrected.tracks[1].cues == library.tracks[1].cues
     assert manifest(root) == before
     repair.validate_inputs(corrected, record)
+
+
+def counting_detector(monkeypatch, passages, delays=None):
+    calls = []
+
+    class Detector:
+        def __init__(self):
+            self.identity = {"provider": "BeatThis", "model": "test-double"}
+
+        def analyze(self, path, sample_rate):
+            import time
+
+            calls.append(path)
+            if delays:
+                time.sleep(delays.pop(0))
+            return copy.deepcopy(passages), {"sample_rate": sample_rate}
+
+    monkeypatch.setattr(runtime, "BeatDetector", Detector)
+    return calls
+
+
+def test_unchanged_tracks_reuse_previous_result(library, monkeypatch):
+    calls = counting_detector(monkeypatch, predictions(library.tracks[1]))
+    first, record = repair.repair_library(library)
+    assert len(calls) == 1 and record["reused"] == 0
+    again, reused = repair.repair_library(library, previous=record)
+    assert len(calls) == 1, "unchanged audio and grid must not be analysed again"
+    assert reused["reused"] == 1
+    assert reused["tracks"] == record["tracks"]
+    assert again == first
+    # Replay and pre-publication validation accept a reused record unchanged.
+    assert repair.replay_repairs(library, reused) == again
+    repair.validate_inputs(again, reused)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["mode", "model", "policy", "audio", "grid", "failed", "forged_shift", "not_a_record"],
+)
+def test_reuse_requires_identical_inputs_and_identity(library, monkeypatch, change):
+    calls = counting_detector(monkeypatch, predictions(library.tracks[1]))
+    _, record = repair.repair_library(library)
+    previous = copy.deepcopy(record)
+    mode = "strict"
+    if change == "mode":
+        mode = "majority"
+    elif change == "model":
+        previous["model"] = "other"
+    elif change == "policy":
+        previous["policy"] = "older-policy"
+    elif change == "audio":
+        previous["tracks"][0]["audio_sha256"] = "0" * 64
+    elif change == "grid":
+        previous["tracks"][0]["source_grid_sha256"] = "0" * 64
+    elif change == "failed":
+        previous["tracks"][0]["status"] = "failed"
+    elif change == "forged_shift":
+        previous["tracks"][0]["sample_shift"] = 10**6
+    else:
+        previous = ["not", "a", "record"]
+    _, fresh = repair.repair_library(library, mode=mode, previous=previous)
+    assert len(calls) == 2
+    assert fresh["reused"] == 0
+
+
+def test_load_previous_record_after_conversion(library, monkeypatch):
+    calls = counting_detector(monkeypatch, predictions(library.tracks[1]))
+    engine = library.drive_root / "Engine Library"
+    assert repair.load_previous_record(engine) is None
+    runner = CliRunner()
+    result = runner.invoke(main, ["convert", str(library.drive_root), "--repair-grid"])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(main, ["convert", str(library.drive_root), "--repair-grid"])
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1
+    assert repair.load_previous_record(engine)["reused"] == 1
+    assert verify_library(library.drive_root).exit_code == 0
+    (engine / REPORT_FILENAME).write_text("{not json")
+    assert repair.load_previous_record(engine) is None
+
+
+def test_parallel_check_keeps_library_order(library, monkeypatch):
+    base = library.tracks[1]
+    many = {i: dataclasses.replace(base, rb_id=i) for i in range(1, 7)}
+    library = dataclasses.replace(library, tracks=many)
+    # Early tracks finish last, so completion order is the reverse of library order.
+    counting_detector(monkeypatch, predictions(base), delays=[0.3, 0.25, 0.2, 0.15, 0.1, 0.05])
+    adjusted, record = repair.repair_library(library, workers=4)
+    assert [row["track_id"] for row in record["tracks"]] == list(range(1, 7))
+    assert record["corrected"] == 6
+    _, sequential = repair.repair_library(library, workers=1)
+    assert sequential == record
+    assert repair.replay_repairs(library, record) == adjusted
+
+
+def test_parallel_check_stops_on_fatal_error(library, monkeypatch):
+    many = {i: dataclasses.replace(library.tracks[1], rb_id=i) for i in range(1, 9)}
+    library = dataclasses.replace(library, tracks=many)
+    mock_detector(monkeypatch, [], FatalError("Audio changed during grid analysis"))
+    with pytest.raises(FatalError, match="Audio changed"):
+        repair.repair_library(library, workers=3)

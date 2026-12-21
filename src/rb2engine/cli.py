@@ -323,10 +323,15 @@ def convert_cmd(
             ctx.exit(0)
 
         if repair_grid:
-            from rb2engine.gridrepair.repair import repair_library, validate_inputs
+            from rb2engine.gridrepair.repair import (
+                load_previous_record,
+                repair_library,
+                validate_inputs,
+            )
 
             library, report.grid_repair = repair_library(
                 library, mode=grid_mode, on_progress=progress,
+                previous=load_previous_record(Path(drive) / "Engine Library"),
             )
             validate_inputs(library, report.grid_repair)
 

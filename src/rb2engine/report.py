@@ -368,6 +368,9 @@ class ConversionReport:
             lines.append(f"Grid repair ({grid['mode']}): {grid['corrected']} corrected, "
                          f"{grid['unchanged']} already aligned, {grid['skipped']} skipped, "
                          f"{grid['failed']} failed. Original grids retained.")
+            if grid.get("reused"):
+                lines.append(f"  {grid['reused']} result(s) reused from the previous run "
+                             "(audio and source grid unchanged).")
             for row in grid["tracks"]:
                 detail = f"  Track {row['track_id']}: {row['status']} ({row['reason']})"
                 if row["status"] == "corrected":

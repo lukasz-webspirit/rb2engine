@@ -252,10 +252,15 @@ class DesktopService:
                 self._update(summary=None)
                 raise FatalError("The export changed during key analysis. Inspect it again.")
         if repair_grid:
-            from rb2engine.gridrepair.repair import repair_library, validate_inputs
+            from rb2engine.gridrepair.repair import (
+                load_previous_record,
+                repair_library,
+                validate_inputs,
+            )
 
             library, report.grid_repair = repair_library(
                 library, mode=grid_mode, on_progress=self._progress,
+                previous=load_previous_record(engine),
             )
             validate_inputs(library, report.grid_repair)
         self._progress("building library", 0, 0)
