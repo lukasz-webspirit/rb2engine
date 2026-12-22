@@ -112,6 +112,9 @@ class EngineTrack:
     """rekordbox track id (export.pdb). Written to Track.pdbImportKey and used as
     the key of insert_tracks' rb_id -> Engine id map. Defaulted and last so
     existing constructions stay valid."""
+    is_analyzed: bool = True
+    """Track.isAnalyzed. False only for a track written without a beatgrid
+    (convert --no-grids), so Engine DJ analyses it and builds its own grid."""
 
 
 @dataclass(frozen=True, slots=True)

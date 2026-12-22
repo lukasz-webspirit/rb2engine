@@ -28,6 +28,16 @@
   default, shown when the drive already has an Engine library) runs the
   incremental update, with **Create ~converted playlist of tracks to analyse**
   under it (on by default; skipped when waveforms are filled).
+- `convert --no-grids` (experimental): leave beatgrids to Engine DJ. Tracks are
+  written without rekordbox's grid and with `isAnalyzed = 0`, so Engine builds
+  its own. With `--incremental`, a grid Engine made or edited is kept verbatim
+  for audio whose size and mtime are unchanged; rekordbox grids written by an
+  earlier conversion are not mistaken for Engine's. The `~converted` playlist
+  also lists tracks that still have no grid. Cannot be combined with
+  `--repair-grid`. Report section `grids`; the provenance record gains
+  `grid_source: "engine"`, and `verify` then checks only that each `beatData`
+  decodes. Desktop app: **Leave beatgrids to Engine DJ** (off by default; hides
+  grid repair).
 
 ### Fixed
 

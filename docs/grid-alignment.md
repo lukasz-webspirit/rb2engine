@@ -59,6 +59,26 @@ PQTZ's whole-millisecond resolution is a different issue from an entire beat
 or bar being emphasized incorrectly. Optional PQT2 microsecond refinements are
 not enabled in 0.7.1.
 
+## Leaving grids to Engine DJ (`--no-grids`)
+
+`convert --no-grids` skips the mechanism above. Each track's `beatData` keeps
+its sample rate and sample count but has `isBeatgridSet = 0` and no markers,
+and `Track.isAnalyzed` is 0, so Engine DJ builds the grid.
+
+With `--incremental`, the previous database's `beatData` is copied verbatim
+when all of these hold:
+
+- the track keeps its Engine id and its audio file has the same size and mtime;
+- the stored grid decodes, is set, has markers and the same sample rate;
+- it is not identical (whole samples, beat numbers) to the grid rekordbox
+  gives today. Otherwise it was written by an earlier conversion, not by
+  Engine, and is dropped.
+
+A kept grid also keeps `isAnalyzed = 1`. Every other track gets the empty grid
+and goes into the `~converted` playlist. The publish journal records
+`grid_source: "engine"`, and `verify` then only checks that each `beatData`
+decodes. BPM and key are still mapped from rekordbox.
+
 ## Optional grid repair (0.8.0)
 
 Enable **Try grid offset repair (experimental)** in the desktop app, then choose

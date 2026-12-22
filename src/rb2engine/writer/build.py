@@ -168,10 +168,17 @@ def build_library(
     allow_existing: bool = True,
     incremental: bool = False,
     analysis_playlist_name: str | None = None,
+    no_grids: bool = False,
 ) -> Path:
     """Orchestrate a full m.db write and return the final m.db path.
 
     See module docstring for the swap protocol and preservation rules.
+
+    *no_grids* leaves beatgrids to Engine DJ: tracks are written without a
+    grid and with ``isAnalyzed = 0``. With *incremental*, a grid Engine built
+    or edited is kept for unchanged audio (``carry.engine_grid_to_keep``), and
+    the analysis playlist also lists tracks that still have no grid. The
+    outcome is recorded in ``report.grids``.
 
     *incremental* seeds the new database from the existing one (writer.carry):
     existing tracks keep their Engine ids, and unchanged audio keeps its
@@ -209,6 +216,7 @@ def build_library(
             library_existed=library_existed,
             incremental=incremental,
             analysis_playlist_name=analysis_playlist_name,
+            no_grids=no_grids,
         )
 
 
@@ -258,6 +266,7 @@ def _build_library_locked(
     on_progress: ProgressCallback | None = None,
     incremental: bool = False,
     analysis_playlist_name: str | None = None,
+    no_grids: bool = False,
 ) -> Path:
     """Orchestrate a full m.db write and return the final m.db path.
 
@@ -437,6 +446,29 @@ def _build_library_locked(
             stats.tracks_kept_id = sum(1 for plan in plans if plan.prior is not None)
             stats.tracks_new = len(plans) - stats.tracks_kept_id
 
+        stamps = {
+            rb_id: carry_mod.file_stamp(lib.tracks[rb_id].resolved_path) for rb_id in rb_order
+        }
+
+        # --no-grids: Engine DJ owns the grids. Keep the ones it already made
+        # (unchanged audio only); every other track gets none and is marked
+        # unanalysed so Engine builds one.
+        kept_grids: dict[int, bytes] = {}
+        if no_grids:
+            engine_tracks, kept_grids = _leave_grids_to_engine(
+                engine_tracks, plans, [stamps[rb_id] for rb_id in rb_order], carry_mod
+            )
+            report.grids = {
+                "source": "engine",
+                "kept": len(kept_grids),
+                "empty": len(engine_tracks) - len(kept_grids),
+                "note": (
+                    None if prior is not None
+                    else "full rebuild: no Engine grids could be kept; use --incremental "
+                    "to keep grids made in Engine DJ"
+                ),
+            }
+
         # ``ids`` only when pinning, so writer doubles with the original
         # signature keep working for full builds.
         id_kwargs: dict[str, Any] = {} if explicit_ids is None else {"ids": explicit_ids}
@@ -448,9 +480,13 @@ def _build_library_locked(
             **id_kwargs,
         )
 
-        stamps = {
-            rb_id: carry_mod.file_stamp(lib.tracks[rb_id].resolved_path) for rb_id in rb_order
-        }
+        # Engine's own bytes, verbatim (its sample count and trailing data
+        # included), rather than our re-encoding of them.
+        for engine_id, beat_data in kept_grids.items():
+            conn.execute(
+                "UPDATE PerformanceData SET beatData = ? WHERE trackId = ?",
+                (beat_data, engine_id),
+            )
         if prior is not None and plans is not None:
             stats.waveforms_carried = _carry_waveforms(
                 conn, plans, [stamps[rb_id] for rb_id in rb_order], carry_mod
@@ -489,6 +525,7 @@ def _build_library_locked(
                 track_id_map or {},
                 analysis_playlist_name,
                 full_rebuild=prior is None,
+                include_ungridded=no_grids,
             )
             if analysis is not None:
                 playlists_to_write.append(analysis)
@@ -555,6 +592,7 @@ def _build_library_locked(
                 grid_repair_sha256=(
                     digest_record(report.grid_repair) if report.grid_repair is not None else None
                 ),
+                grid_source="engine" if no_grids else None,
             )
 
         # journal_mode=DELETE removes m.db.tmp-journal on clean close; assert.
@@ -746,6 +784,50 @@ def _carry_waveforms(
     return carried
 
 
+_PENDING_ANALYSIS = (
+    "SELECT t.id, t.path FROM Track t "
+    "LEFT JOIN PerformanceData p ON p.trackId = t.id "
+    "WHERE p.overviewWaveFormData IS NULL ORDER BY t.id"
+)
+# --no-grids: a track written without a grid is marked isAnalyzed = 0.
+_PENDING_ANALYSIS_OR_GRID = (
+    "SELECT t.id, t.path FROM Track t "
+    "LEFT JOIN PerformanceData p ON p.trackId = t.id "
+    "WHERE p.overviewWaveFormData IS NULL OR t.isAnalyzed = 0 ORDER BY t.id"
+)
+
+
+def _leave_grids_to_engine(
+    engine_tracks: Sequence[EngineTrack],
+    plans: Sequence[Any] | None,
+    stamps: Sequence[Any],
+    carry_mod: Any,
+) -> tuple[list[EngineTrack], dict[int, bytes]]:
+    """Blank every grid except those Engine made; returns (tracks, kept beatData).
+
+    *plans* is None on a full build, where nothing can be kept. The kept map
+    is Engine Track id -> the previous database's beatData bytes.
+    """
+    from dataclasses import replace
+
+    from rb2engine.ir_engine import EngineBeatGrid
+
+    out: list[EngineTrack] = []
+    kept: dict[int, bytes] = {}
+    for i, et in enumerate(engine_tracks):
+        plan = plans[i] if plans is not None else None
+        if plan is not None:
+            grid = carry_mod.engine_grid_to_keep(
+                plan, stamps[i], sample_rate=et.sample_rate, rekordbox_grid=et.beat_grid
+            )
+            if grid is not None:
+                kept[plan.engine_id] = plan.prior.beat_data
+                out.append(replace(et, beat_grid=grid, is_analyzed=True))
+                continue
+        out.append(replace(et, beat_grid=EngineBeatGrid(), is_analyzed=False))
+    return out, kept
+
+
 def _analysis_playlist(
     conn: sqlite3.Connection,
     playlists: Sequence[SourcePlaylist],
@@ -753,6 +835,7 @@ def _analysis_playlist(
     name: str,
     *,
     full_rebuild: bool,
+    include_ungridded: bool = False,
 ) -> tuple[SourcePlaylist | None, dict[str, Any]]:
     """The "needs analysis" playlist for an incremental run, and its report entry.
 
@@ -762,6 +845,10 @@ def _analysis_playlist(
     incremental run carries it, and the track drops out. Missing grids or keys
     are deliberately not criteria: rekordbox stays the source of truth for
     those, so such tracks would never leave the list.
+
+    *include_ungridded* (``--no-grids``) is the exception for grids: Engine
+    owns them then, a grid it builds is kept by the next incremental run, and
+    a track written without one (``isAnalyzed = 0``) is listed too.
 
     The playlist sorts after every top-level rekordbox playlist (its
     ``sort_order`` is one past theirs) and gets a negative ``rb_id``, which no
@@ -786,9 +873,7 @@ def _analysis_playlist(
 
     rb_of = {engine_id: rb_id for rb_id, engine_id in track_id_map.items()}
     rows = conn.execute(
-        "SELECT t.id, t.path FROM Track t "
-        "LEFT JOIN PerformanceData p ON p.trackId = t.id "
-        "WHERE p.overviewWaveFormData IS NULL ORDER BY t.id"
+        _PENDING_ANALYSIS_OR_GRID if include_ungridded else _PENDING_ANALYSIS
     ).fetchall()
     pending = [(int(engine_id), str(path)) for engine_id, path in rows if engine_id in rb_of]
     info["tracks"] = [{"engine_id": eid, "path": path} for eid, path in pending]
