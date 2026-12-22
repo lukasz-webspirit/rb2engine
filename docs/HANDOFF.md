@@ -293,10 +293,11 @@ Leaves beatgrids to Engine DJ. Full design in `docs/grid-alignment.md`.
   when both are set. Checkbox `#no-grids` hides `#repair-option`.
 - Tests: `tests/unit/test_no_grids.py` (15) + 2 in `test_desktop.py`.
 
-Hardware checks (not done):
-8. A track written with `isAnalyzed=0` and an empty grid: does Engine DJ
-   analyse it (automatically or via *Analyze* on `~converted`), and are its
-   rekordbox cues, loops and key kept?
+Hardware checks:
+8. Partly done (2026-12-22): Engine DJ Desktop, with automatic analysis
+   enabled in its settings, starts analysing the `isAnalyzed=0` tracks by
+   itself. Still open: are their rekordbox cues, loops and key kept after
+   analysis?
 9. Edit one grid in Engine DJ, run `convert --incremental --no-grids`, and
    confirm the edit survives on the player.
 10. What the player does with an ungridded track that was never analysed.

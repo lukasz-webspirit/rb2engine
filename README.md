@@ -262,9 +262,10 @@ Engine DJ instead:
 rb2engine convert /Volumes/MY_USB --incremental --no-grids
 ```
 
-- Tracks are written **without a grid** and marked as not analysed. Open the
-  `~converted` playlist in Engine DJ, select all and choose *Analyze*; then
-  adjust any grid by hand.
+- Tracks are written **without a grid** and marked as not analysed. With
+  automatic analysis enabled in its settings, Engine DJ analyses them as soon
+  as it opens the library. Otherwise open the `~converted` playlist, select all
+  and choose *Analyze*. Then adjust any grid by hand.
 - Later runs with `--incremental --no-grids` **keep the grids Engine made or
   you edited**, as long as the audio file is unchanged (same size and
   modification time). Changed audio gets no grid and goes back into
@@ -278,8 +279,9 @@ rb2engine convert /Volumes/MY_USB --incremental --no-grids
 - `--repair-grid` cannot be combined with it. `verify` checks only that each
   grid is readable, since rekordbox no longer describes it.
 
-This is experimental: whether Engine DJ and the players analyse tracks marked
-this way on their own has not been confirmed on hardware.
+This is experimental. Engine DJ's automatic analysis of these tracks has been
+seen working; whether analysis keeps rekordbox's cues, loops and key, and what
+a player does with a track that was never analysed, have not been confirmed.
 
 ### When something looks wrong
 
