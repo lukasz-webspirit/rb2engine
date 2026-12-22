@@ -19,6 +19,7 @@ import click
 from rb2engine import __version__
 from rb2engine.errors import FatalError, UnsupportedFormatError
 from rb2engine.logging import configure_logging, log_event
+from rb2engine.playlist_naming import DEFAULT_ANALYSIS_PLAYLIST_NAME
 from rb2engine.waveforms_cli import waveforms
 
 if TYPE_CHECKING:  # import only for typing — keeps CLI startup light
@@ -253,6 +254,31 @@ def _emit_report(
               help="Experimental: repair fixed-tempo grid offsets using offline beat detection.")
 @click.option("--grid-mode", type=click.Choice(["strict", "majority"]), default="strict",
               show_default=True, help="Grid repair agreement: all 3 passages or any 2.")
+@click.option(
+    "--incremental",
+    is_flag=True,
+    help=(
+        "Seed the new library from the existing one: tracks keep their Engine ids, "
+        "unchanged audio keeps its overview waveform and artwork (no re-read). "
+        "Falls back to a full rebuild when the existing library cannot be used."
+    ),
+)
+@click.option(
+    "--analysis-playlist/--no-analysis-playlist",
+    default=True,
+    show_default=True,
+    help=(
+        "With --incremental: add a last top-level playlist holding the tracks "
+        "that still need analysis in Engine DJ (no overview waveform). "
+        "Never created by a full conversion."
+    ),
+)
+@click.option(
+    "--analysis-playlist-name",
+    default=DEFAULT_ANALYSIS_PLAYLIST_NAME,
+    show_default=True,
+    help="Title of the --analysis-playlist playlist.",
+)
 @click.pass_context
 def convert_cmd(
     ctx: click.Context,
@@ -265,6 +291,9 @@ def convert_cmd(
     no_artwork: bool,
     repair_grid: bool,
     grid_mode: str,
+    incremental: bool,
+    analysis_playlist: bool,
+    analysis_playlist_name: str,
 ) -> None:
     """Convert a rekordbox USB export into an Engine Library on the same drive.
 
@@ -276,6 +305,8 @@ def convert_cmd(
     """
     if drive is None:
         raise click.UsageError("DRIVE is required (the mount point of the stick)")
+    if not analysis_playlist_name.strip():
+        raise click.UsageError("--analysis-playlist-name must not be empty")
 
     # Imported lazily so `--help` and `--version` stay fast and do not pull in
     # the parser/writer stack.
@@ -307,11 +338,17 @@ def convert_cmd(
 
     report = ConversionReport()
     try:
+        art_cache = None
+        if incremental and not no_artwork:
+            from rb2engine.writer.carry import artwork_cache
+
+            art_cache = artwork_cache(drive / "Engine Library")
         library = reader_library.read_library(
             drive,
             with_anlz=True,
             with_artwork=not no_artwork,
             on_progress=progress,
+            artwork_cache=art_cache,
         )
 
         if dry_run:
@@ -339,6 +376,8 @@ def convert_cmd(
             database_uuid=database_uuid,
             with_artwork=not no_artwork,
             on_progress=progress,
+            incremental=incremental,
+            analysis_playlist_name=analysis_playlist_name if analysis_playlist else None,
         )
     except UnsupportedFormatError as exc:
         progress.close()
@@ -380,6 +419,12 @@ def convert_cmd(
         f"converted {counters.tracks_converted} tracks and "
         f"{counters.playlists_converted} playlists -> {m_db}"
     )
+    analysis = report.analysis_playlist
+    if analysis is not None and analysis["created"]:
+        click.echo(
+            f"{len(analysis['tracks'])} track(s) need analysis: open playlist "
+            f"{analysis['name']!r} in Engine DJ, select all and choose Analyze"
+        )
     if counters.tracks_skipped:
         click.echo(f"{counters.tracks_skipped} track(s) skipped — see the report")
         ctx.exit(1)

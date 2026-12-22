@@ -24,11 +24,12 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from rb2engine.errors import FatalError
-from rb2engine.ir import SourceArtwork, SourceLibrary
+from rb2engine.ir import SourceArtwork, SourceLibrary, SourcePlaylist
 from rb2engine.ir_engine import EngineTrack
 from rb2engine.playlist_check import compare_playlists
 from rb2engine.progress import ProgressCallback, phase_callback
@@ -165,10 +166,24 @@ def build_library(
     on_progress: ProgressCallback | None = None,
     backup_existing: bool = False,
     allow_existing: bool = True,
+    incremental: bool = False,
+    analysis_playlist_name: str | None = None,
 ) -> Path:
     """Orchestrate a full m.db write and return the final m.db path.
 
     See module docstring for the swap protocol and preservation rules.
+
+    *incremental* seeds the new database from the existing one (writer.carry):
+    existing tracks keep their Engine ids, and unchanged audio keeps its
+    overview waveform and artwork. It falls back to a full rebuild, recorded in
+    ``report.incremental``, when the existing library cannot be used.
+
+    *analysis_playlist_name*, with *incremental*, adds a top-level playlist of
+    that name, placed last, holding every track left without an overview
+    waveform (new or changed audio) so it can be analysed in Engine DJ. It is
+    not created when the run turns out to be a full rebuild, when nothing needs
+    analysis, or when rekordbox already has a top-level playlist of that name.
+    The outcome is recorded in ``report.analysis_playlist``.
 
     *on_progress* is an optional ``(phase, done, total)`` sink; ``total <= 0``
     marks a phase whose size is not known in advance.
@@ -192,6 +207,8 @@ def build_library(
             with_artwork=with_artwork,
             on_progress=on_progress,
             library_existed=library_existed,
+            incremental=incremental,
+            analysis_playlist_name=analysis_playlist_name,
         )
 
 
@@ -239,6 +256,8 @@ def _build_library_locked(
     database_uuid: str | None = None,
     with_artwork: bool = True,
     on_progress: ProgressCallback | None = None,
+    incremental: bool = False,
+    analysis_playlist_name: str | None = None,
 ) -> Path:
     """Orchestrate a full m.db write and return the final m.db path.
 
@@ -261,6 +280,9 @@ def _build_library_locked(
     # mistaken for state, and must not block detect_schema on m.db).
     if library_existed:
         reconcile(engine_lib)
+        from rb2engine.writer.carry import remove_stale_state_tmp
+
+        remove_stale_state_tmp(engine_lib)
 
     # Schema + uuid: prefer explicit args, else carry forward from existing m.db.
     prior_schema, prior_uuid = _read_prior_identity(m_db_path if m_db_existed else None)
@@ -273,6 +295,27 @@ def _build_library_locked(
         or _DEFAULT_SCHEMA
     )
     db_uuid = database_uuid or prior_uuid  # None → create_m_db mints
+
+    from rb2engine.writer import carry as carry_mod
+
+    stats = carry_mod.IncrementalStats()
+    prior: carry_mod.PriorLibrary | None = None
+    if incremental:
+        try:
+            prior = carry_mod.load_prior(engine_lib, m_db_path)
+            mismatch = carry_mod.describe_prior_mismatch(prior, schema=schema, db_uuid=db_uuid)
+            if mismatch is not None:
+                prior = None
+                stats.reason = mismatch
+        except carry_mod.PriorUnavailable as exc:
+            stats.reason = str(exc)
+        if prior is None:
+            logger.warning(
+                "incremental conversion unavailable (%s); rebuilding in full", stats.reason
+            )
+        else:
+            stats.mode = "incremental"
+    report.incremental = stats.to_json_obj() if incremental else None
 
     # Late imports keep this module importable while sibling writer modules
     # land (concurrent workers). Contract signatures are fixed.
@@ -330,8 +373,14 @@ def _build_library_locked(
             if arts:
                 from rb2engine.writer import artwork as artwork_mod
 
+                prior_blobs = prior.art_blobs if prior is not None else None
+                if prior_blobs:
+                    stats.artwork_reused = sum(1 for a in arts if a.content_key in prior_blobs)
                 art_ids = artwork_mod.insert_artwork(
-                    conn, arts, on_progress=phase_callback(on_progress, "album art")
+                    conn,
+                    arts,
+                    on_progress=phase_callback(on_progress, "album art"),
+                    prior_blobs=prior_blobs,
                 )
 
         # --- map + insert tracks -----------------------------------------------
@@ -371,12 +420,44 @@ def _build_library_locked(
             engine_tracks.append(et)
             rb_order.append(rb_id)
 
+        # Incremental: pin each track's Engine id (existing tracks keep theirs,
+        # new ones go above every id ever used) and insert in ascending id
+        # order, which Engine's id-recycling trigger requires.
+        plans: list[carry_mod.TrackPlan] | None = None
+        explicit_ids: list[int] | None = None
+        if prior is not None:
+            planned, stats.tracks_removed = carry_mod.plan_track_ids(
+                [(et.path, et.rb_id) for et in engine_tracks], prior
+            )
+            order = sorted(range(len(engine_tracks)), key=lambda i: planned[i].engine_id)
+            engine_tracks = [engine_tracks[i] for i in order]
+            rb_order = [rb_order[i] for i in order]
+            plans = [planned[i] for i in order]
+            explicit_ids = [plan.engine_id for plan in plans]
+            stats.tracks_kept_id = sum(1 for plan in plans if plan.prior is not None)
+            stats.tracks_new = len(plans) - stats.tracks_kept_id
+
+        # ``ids`` only when pinning, so writer doubles with the original
+        # signature keep working for full builds.
+        id_kwargs: dict[str, Any] = {} if explicit_ids is None else {"ids": explicit_ids}
         track_id_map = tracks_mod.insert_tracks(
             conn,
             engine_tracks,
             art_ids=art_ids or None,
             on_progress=phase_callback(on_progress, "writing tracks"),
+            **id_kwargs,
         )
+
+        stamps = {
+            rb_id: carry_mod.file_stamp(lib.tracks[rb_id].resolved_path) for rb_id in rb_order
+        }
+        if prior is not None and plans is not None:
+            stats.waveforms_carried = _carry_waveforms(
+                conn, plans, [stamps[rb_id] for rb_id in rb_order], carry_mod
+            )
+            high_water = max([prior.high_water, *(explicit_ids or [])])
+            playlists_mod._bump_sequence(conn, "Track", high_water)
+            report.incremental = stats.to_json_obj()
         # If insert_tracks returned empty but we had tracks, synthesise from order
         # only when the implementation used positional ids (defensive). Prefer
         # the returned map when non-empty.
@@ -399,14 +480,29 @@ def _build_library_locked(
         # --- playlists ---------------------------------------------------------
         if on_progress is not None:
             on_progress("playlists", 0, 0)
+        playlists_to_write = list(lib.playlists)
+        generated: frozenset[int] = frozenset()
+        if incremental and analysis_playlist_name is not None:
+            analysis, report.analysis_playlist = _analysis_playlist(
+                conn,
+                lib.playlists,
+                track_id_map or {},
+                analysis_playlist_name,
+                full_rebuild=prior is None,
+            )
+            if analysis is not None:
+                playlists_to_write.append(analysis)
+                generated = frozenset({analysis.rb_id})
         intended_playlists: dict[int, Sequence[int]] = {}
         n_playlists = insert_playlists(
             conn,
-            lib.playlists,
+            playlists_to_write,
             track_id_map=track_id_map or {},
             intended_out=intended_playlists,
+            generated=generated,
         )
-        report.counters.playlists_converted = n_playlists
+        # Counts what came from rekordbox, so it still matches playlists_read.
+        report.counters.playlists_converted = n_playlists - len(generated)
 
         # --- integrity (G4) before swap ----------------------------------------
         _finalize(conn)
@@ -420,6 +516,18 @@ def _build_library_locked(
         max_entity_id = int(
             conn.execute("SELECT COALESCE(MAX(id), 0) FROM PlaylistEntity").fetchone()[0]
         )
+
+        published_uuid_row = conn.execute("SELECT uuid FROM Information LIMIT 1").fetchone()
+        published_uuid = (
+            str(published_uuid_row[0]) if published_uuid_row and published_uuid_row[0] else None
+        )
+        published_high_water = int(
+            conn.execute("SELECT COALESCE(MAX(id), 0) FROM Track").fetchone()[0]
+        )
+        if prior is not None:
+            published_high_water = max(published_high_water, prior.high_water)
+            # Done with the previous database before it is replaced on the stick.
+            prior.close()
 
         conn.close()
         conn = None
@@ -514,9 +622,35 @@ def _build_library_locked(
         # file's sidecar — never a blanket ._ * sweep of the user's metadata.
         _remove_appledouble_sidecar_for(m_db_path)
 
+        # Per-file stamps for the next --incremental run. Advisory: m.db is
+        # already published, so a failure here only costs the next run speed.
+        if published_uuid is not None:
+            try:
+                carry_mod.write_state(
+                    engine_lib,
+                    database_uuid=published_uuid,
+                    high_water=published_high_water,
+                    entries=[
+                        carry_mod.StateEntry(
+                            engine_path=et.path,
+                            engine_id=int(track_id_map[rb_id]),
+                            rb_id=rb_id,
+                            stamp=stamps.get(rb_id),
+                            art_key=_artwork_key(lib.tracks[rb_id].artwork),
+                            art_known=with_artwork,
+                        )
+                        for et, rb_id in zip(engine_tracks, rb_order, strict=True)
+                        if rb_id in track_id_map
+                    ],
+                )
+            except OSError as exc:
+                logger.warning("could not write %s: %s", carry_mod.STATE_FILENAME, exc)
+
         return m_db_path
 
     except Exception as exc:
+        if prior is not None:
+            prior.close()
         if conn is not None:
             try:
                 conn.close()
@@ -563,6 +697,116 @@ def _build_library_locked(
 # ---------------------------------------------------------------------------
 # internals
 # ---------------------------------------------------------------------------
+
+
+def _artwork_key(artwork: SourceArtwork | None) -> str | None:
+    return artwork.content_key if artwork is not None else None
+
+
+def _carry_waveforms(
+    conn: sqlite3.Connection,
+    plans: Sequence[Any],
+    stamps: Sequence[Any],
+    carry_mod: Any,
+) -> int:
+    """Copy the previous overview waveform onto tracks whose audio is unchanged.
+
+    The waveform publisher also rewrote trackData's sample count to the decoded
+    frame count; keep that clock with the waveform (Engine checks they agree),
+    but take everything else in trackData (key, sample rate) from this build.
+    """
+    from dataclasses import replace
+
+    from rb2engine.writer.blobs import decode_track_data, encode_track_data
+
+    carried = 0
+    for plan, stamp in zip(plans, stamps, strict=True):
+        if not carry_mod.can_carry_waveform(plan, stamp):
+            continue
+        row = conn.execute(
+            "SELECT trackData FROM PerformanceData WHERE trackId = ?", (plan.engine_id,)
+        ).fetchone()
+        if row is None or row[0] is None:
+            continue
+        try:
+            current = decode_track_data(row[0])
+            previous = decode_track_data(plan.prior.track_data)
+        except ValueError as exc:
+            logger.warning("track %s: not carrying waveform: %s", plan.engine_id, exc)
+            continue
+        if current.sample_rate != previous.sample_rate:
+            continue
+        track_data = encode_track_data(replace(current, samples=previous.samples))
+        conn.execute(
+            "UPDATE PerformanceData SET overviewWaveFormData = ?, trackData = ? "
+            "WHERE trackId = ?",
+            (plan.prior.overview, track_data, plan.engine_id),
+        )
+        carried += 1
+    return carried
+
+
+def _analysis_playlist(
+    conn: sqlite3.Connection,
+    playlists: Sequence[SourcePlaylist],
+    track_id_map: Mapping[int, int],
+    name: str,
+    *,
+    full_rebuild: bool,
+) -> tuple[SourcePlaylist | None, dict[str, Any]]:
+    """The "needs analysis" playlist for an incremental run, and its report entry.
+
+    A track belongs in it when the new database has no overview waveform for
+    it: new audio, or audio whose (size, mtime) changed so its waveform was not
+    carried. Once Engine DJ analyses it, Engine stores the waveform, the next
+    incremental run carries it, and the track drops out. Missing grids or keys
+    are deliberately not criteria: rekordbox stays the source of truth for
+    those, so such tracks would never leave the list.
+
+    The playlist sorts after every top-level rekordbox playlist (its
+    ``sort_order`` is one past theirs) and gets a negative ``rb_id``, which no
+    rekordbox playlist uses.
+    """
+    info: dict[str, Any] = {
+        "name": name,
+        "created": False,
+        "skipped_reason": None,
+        "tracks": [],
+    }
+    if full_rebuild:
+        info["skipped_reason"] = "full rebuild: every track needs analysis"
+        return None, info
+    if any(pl.parent_rb_id == 0 and pl.name == name for pl in playlists):
+        info["skipped_reason"] = (
+            f"rekordbox already has a top-level playlist named {name!r}; "
+            "rename it or pass --analysis-playlist-name"
+        )
+        logger.warning("not creating the analysis playlist: %s", info["skipped_reason"])
+        return None, info
+
+    rb_of = {engine_id: rb_id for rb_id, engine_id in track_id_map.items()}
+    rows = conn.execute(
+        "SELECT t.id, t.path FROM Track t "
+        "LEFT JOIN PerformanceData p ON p.trackId = t.id "
+        "WHERE p.overviewWaveFormData IS NULL ORDER BY t.id"
+    ).fetchall()
+    pending = [(int(engine_id), str(path)) for engine_id, path in rows if engine_id in rb_of]
+    info["tracks"] = [{"engine_id": eid, "path": path} for eid, path in pending]
+    if not pending:
+        info["skipped_reason"] = "no track needs analysis"
+        return None, info
+
+    info["created"] = True
+    top_level = [pl.sort_order for pl in playlists if pl.parent_rb_id == 0]
+    playlist = SourcePlaylist(
+        rb_id=min([0, *(pl.rb_id for pl in playlists)]) - 1,
+        parent_rb_id=0,
+        name=name,
+        sort_order=max([0, *top_level]) + 1,
+        is_folder=False,
+        track_rb_ids=[rb_of[eid] for eid, _ in pending],
+    )
+    return playlist, info
 
 
 def _read_prior_identity(

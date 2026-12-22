@@ -24,6 +24,10 @@ from rb2engine.ir import SourcePlaylist
 _DISPLAY_SEP = "/"
 
 
+# Default title of the incremental "needs analysis" playlist (CLI and desktop).
+# "~" sorts after letters and digits, so it also comes last in alphabetical views.
+DEFAULT_ANALYSIS_PLAYLIST_NAME = "~converted"
+
 def sibling_order(playlists: Sequence[SourcePlaylist]) -> dict[int, list[int]]:
     """``parent_rb_id`` → child rb_ids in ``(sort_order, rb_id)`` order."""
     by_rb = {pl.rb_id: pl for pl in playlists}

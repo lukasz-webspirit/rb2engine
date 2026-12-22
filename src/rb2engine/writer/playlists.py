@@ -37,6 +37,12 @@ _NO_NEXT = 0
 # classifier imports it — the two must never drift apart.
 PINNED_LAST_EDIT_TIME = "1970-01-01 00:00:00"
 
+# Provenance marker for playlists rb2engine generates itself (not from
+# rekordbox), such as the incremental "needs analysis" list. verify recognises
+# them by this value, whatever their title, and does not expect them in the
+# source. Must differ from PINNED_LAST_EDIT_TIME.
+GENERATED_LAST_EDIT_TIME = "1970-01-01 00:00:01"
+
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +53,7 @@ def insert_playlists(
     *,
     track_id_map: Mapping[int, int],
     intended_out: MutableMapping[int, Sequence[int]] | None = None,
+    generated: frozenset[int] = frozenset(),
 ) -> int:
     """Insert Playlist + PlaylistEntity rows for *playlists*.
 
@@ -66,6 +73,9 @@ def insert_playlists(
         needs it to re-check the database *after* it has been committed and
         copied to the target volume; the in-transaction check below cannot see
         that far.
+    generated:
+        ``rb_id`` values of playlists rb2engine made itself rather than read
+        from rekordbox. Their rows carry ``GENERATED_LAST_EDIT_TIME``.
 
     Returns
     -------
@@ -183,7 +193,7 @@ def insert_playlists(
                 parent_engine,
                 1,  # isPersisted: export all converted lists as visible
                 next_list_of[eid],
-                PINNED_LAST_EDIT_TIME,
+                GENERATED_LAST_EDIT_TIME if rb_id in generated else PINNED_LAST_EDIT_TIME,
                 1,  # isExplicitlyExported
             ),
         )

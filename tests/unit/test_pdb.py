@@ -940,6 +940,7 @@ def test_track_row_maps_fields_and_resolves_path(tmp_path: Path) -> None:
                     tempo=12500,
                     duration=264,
                     comment="Key: F Minor",
+                    rating=3,
                 )
             ],
         ),
@@ -1006,6 +1007,8 @@ def test_track_row_maps_fields_and_resolves_path(tmp_path: Path) -> None:
     assert t.sample_rate == 44100
     assert t.duration_s == 264
     assert t.comment == "Key: F Minor"
+    # export.pdb byte 0x59 holds 0-5 stars; the reader passes it through as is.
+    assert t.rating == 3
     assert t.raw_path == "/Contents/Artist/Album/Track.m4a"
     assert t.resolved_path == audio
     assert t.beatgrid is None

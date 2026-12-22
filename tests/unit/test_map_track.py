@@ -22,7 +22,7 @@ from rb2engine.ir import (
 )
 from rb2engine.ir_engine import EMPTY_SAMPLE_OFFSET, EngineTrack
 from rb2engine.mapper.keys import key_name_to_ordinal
-from rb2engine.mapper.track import map_track
+from rb2engine.mapper.track import map_track, rating_to_engine
 
 
 def _spb(bpm: float, sample_rate: int = 44100) -> float:
@@ -298,3 +298,38 @@ def test_mapping_preserves_source_unicode_for_portable_database(tmp_path, monkey
     out = map_track(src, drive_root=tmp_path, engine_library_dir=tmp_path / "Engine Library")
     assert out.path == "../Contents/ドラマ/English.mp3"
     assert src.resolved_path == music
+
+
+class TestRatingScale:
+    """rekordbox stores 0-5 stars; Engine's Track.rating is 0-100.
+
+    WHY: writing the raw star count made a 3-star track rating 3/100, which
+    Engine shows as unrated. verify compares against map_track, so only an
+    explicit scale test catches a regression here.
+    """
+
+    @pytest.mark.parametrize(
+        ("stars", "engine"),
+        [(0, 0), (1, 20), (2, 40), (3, 60), (4, 80), (5, 100)],
+    )
+    def test_stars_map_to_twenty_per_star(self, stars: int, engine: int) -> None:
+        assert rating_to_engine(stars) == engine
+
+    @pytest.mark.parametrize(
+        ("value", "engine"),
+        [(None, 0), (-1, 0), (60, 60), (100, 100), (255, 100)],
+    )
+    def test_out_of_star_range_values(self, value: int | None, engine: int) -> None:
+        assert rating_to_engine(value) == engine
+
+    def test_map_track_scales_rating(self, drive_layout: tuple[Path, Path, Path]) -> None:
+        drive, eng_lib, music = drive_layout
+        src = _track(resolved_path=music, rating=3)
+        out = map_track(src, drive_root=drive, engine_library_dir=eng_lib)
+        assert out.rating == 60
+
+    def test_map_track_carries_rb_id(self, drive_layout: tuple[Path, Path, Path]) -> None:
+        drive, eng_lib, music = drive_layout
+        src = _track(resolved_path=music, rb_id=4242)
+        out = map_track(src, drive_root=drive, engine_library_dir=eng_lib)
+        assert out.rb_id == 4242

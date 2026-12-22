@@ -1,5 +1,42 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `convert --incremental`: seed the new library from the existing one. Existing
+  tracks keep their Engine Track id (matched by path, then rekordbox id); new
+  tracks get ids above every id the library has used, so ids are never shifted
+  or recycled. Overview waveforms (and their trackData sample clock) are
+  carried for audio files whose size and mtime are unchanged, and artwork bytes
+  are reused from the previous AlbumArt rows without re-reading the audio.
+  Falls back to a full rebuild, with the reason in the report, when the
+  existing library cannot be used.
+- `Engine Library/rb2engine-state.json`, written after every successful
+  publish: per-track Engine id, rekordbox id, file size/mtime and artwork key.
+- Report section `incremental` (mode, reason, kept/new/removed tracks,
+  waveforms carried, artwork reused).
+- `convert --incremental` adds a `~converted` playlist, last among top-level
+  playlists, holding the tracks with no overview waveform (new or changed
+  audio) so they can be analysed in Engine DJ. Not created by full conversions,
+  by an incremental run that falls back to a full rebuild, when nothing needs
+  analysis, or when rekordbox has a top-level playlist of the same name.
+  `--no-analysis-playlist` turns it off; `--analysis-playlist-name` renames it.
+  Report section `analysis_playlist`; `verify` recognises the playlist by its
+  `lastEditTime` marker (`1970-01-01 00:00:01`) and still checks its chain.
+- Desktop app: **Update existing library (keep ids and waveforms)** (off by
+  default, shown when the drive already has an Engine library) runs the
+  incremental update, with **Create ~converted playlist of tracks to analyse**
+  under it (on by default; skipped when waveforms are filled).
+
+### Fixed
+
+- Ratings: rekordbox's 0-5 stars are written as Engine's 0-100 (20 per star).
+  The raw star count was previously written, so rated tracks appeared unrated
+  in Engine.
+- `Track.pdbImportKey` now holds the rekordbox track id (it was always 0).
+- `verify` also checks `Track.rating` and `Track.pdbImportKey`.
+
 ## [0.8.0] - 2026-10-17
 
 ### Added

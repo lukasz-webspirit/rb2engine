@@ -165,3 +165,86 @@ def test_no_console_renderer_assets_and_drives() -> None:
     assert "pywebviewready" in html and 'id="convert"' in html
     assert "https://" not in html
     assert all(Path(d["path"]).is_absolute() for d in discover_drives())
+
+
+def _playlist_titles(drive: Path) -> list[str]:
+    database = drive / "Engine Library" / "Database2" / "m.db"
+    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as conn:
+        return sorted(row[0] for row in conn.execute("SELECT title FROM Playlist"))
+
+
+def test_update_keeps_library_and_adds_analysis_playlist(drive: Path) -> None:
+    service = DesktopService()
+    service.inspect_drive(str(drive))
+    wait(service)
+    # A first conversion has nothing to update; the flag is ignored.
+    assert service.convert_drive(True, True, False, incremental=True)["ok"]
+    state = wait(service)
+    assert state["result"]["incremental"] is None
+    assert "~converted" not in _playlist_titles(drive)
+
+    assert service.convert_drive(True, True, True, incremental=True)["ok"]
+    state = wait(service)
+    assert state["result"]["incremental"]["mode"] == "incremental", state["result"]
+    playlist = state["result"]["analysis_playlist"]
+    assert playlist["created"] is True and len(playlist["tracks"]) == 1
+    assert "~converted" in _playlist_titles(drive)
+    assert "Needs analysis" in state["details"]
+    assert service.verify_drive()["ok"]
+    assert wait(service)["status"] == "verified"
+
+    assert service.convert_drive(
+        True, True, True, incremental=True, analysis_playlist=False
+    )["ok"]
+    state = wait(service)
+    assert state["result"]["analysis_playlist"] is None
+    assert "~converted" not in _playlist_titles(drive)
+
+
+def test_update_without_flag_is_a_full_rebuild(drive: Path) -> None:
+    service = DesktopService()
+    service.inspect_drive(str(drive))
+    wait(service)
+    service.convert_drive(True, True, False)
+    wait(service)
+    assert service.convert_drive(True, True, True)["ok"]
+    state = wait(service)
+    assert state["result"]["incremental"] is None
+    assert "~converted" not in _playlist_titles(drive)
+
+
+def test_filling_waveforms_skips_analysis_playlist(
+    drive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import rb2engine.desktop.waveforms as desktop_waveforms
+    from rb2engine.overviews import generator
+
+    monkeypatch.setattr(generator, "create_context", lambda: None)
+    filled: list[Path] = []
+
+    def fake_fill(database: Path, progress, **_: object) -> dict:  # type: ignore[no-untyped-def]
+        filled.append(database)
+        return {"generated": 0, "preserved": 0, "failures": [], "batch": None,
+                "verified": None, "hardware_validated": False}
+
+    monkeypatch.setattr(desktop_waveforms, "fill", fake_fill)
+    monkeypatch.setattr(desktop_waveforms, "describe", lambda _result: "waveforms: stub")
+    service = DesktopService()
+    service.inspect_drive(str(drive))
+    wait(service)
+    service.convert_drive(True, True, False, False, True)
+    wait(service)
+    assert service.convert_drive(True, True, True, False, True, incremental=True)["ok"]
+    state = wait(service)
+    assert filled
+    assert state["result"]["analysis_playlist"] is None
+    assert "not created: missing waveforms are filled" in state["details"]
+    assert "~converted" not in _playlist_titles(drive)
+
+
+def test_update_controls_are_rendered() -> None:
+    html = render_html()
+    for element in ('id="incremental"', 'id="analysis-playlist" checked',
+                    'id="update-option"', "updateNote", "analysisFilled"):
+        assert element in html
+    assert 'id="incremental" checked' not in html  # Update is off by default
