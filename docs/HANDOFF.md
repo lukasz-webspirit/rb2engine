@@ -275,6 +275,32 @@ without converting and has not reported back yet):
   needs analysis then, so the list is pointless).
 - Desktop: Update off by default until the hardware checks pass.
 
+## 4. `convert --no-grids` (branch `feature/no-grids`, off `feature/ratings-incremental`)
+
+Leaves beatgrids to Engine DJ. Full design in `docs/grid-alignment.md`.
+
+- `build_library(no_grids=True)`: every track gets an empty grid
+  (`is_beatgrid_set=0`) and `isAnalyzed=0`, except, on an incremental run,
+  tracks whose previous `beatData` Engine made or edited
+  (`carry.engine_grid_to_keep`: same audio stamp, set, has markers, same
+  sample rate, differs from today's rekordbox grid). Those get the old bytes
+  verbatim and `isAnalyzed=1`.
+- `~converted` also lists `isAnalyzed = 0` tracks when `no_grids`; the desktop
+  app creates it even with waveform filling on, in that mode.
+- `ProvenanceRecord.grid_source = "engine"`; `verify` then only decodes
+  `beatData`. Report section `grids` = `{source, kept, empty, note}`.
+- CLI rejects `--no-grids --repair-grid`; the desktop service ignores repair
+  when both are set. Checkbox `#no-grids` hides `#repair-option`.
+- Tests: `tests/unit/test_no_grids.py` (15) + 2 in `test_desktop.py`.
+
+Hardware checks (not done):
+8. A track written with `isAnalyzed=0` and an empty grid: does Engine DJ
+   analyse it (automatically or via *Analyze* on `~converted`), and are its
+   rekordbox cues, loops and key kept?
+9. Edit one grid in Engine DJ, run `convert --incremental --no-grids`, and
+   confirm the edit survives on the player.
+10. What the player does with an ungridded track that was never analysed.
+
 ## Known pre-existing failures (not caused by this branch)
 
 Fail identically on `cf5eec2`. On this machine only

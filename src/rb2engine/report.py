@@ -186,6 +186,9 @@ class ProvenanceRecord:
     max_playlist_entity_id: int
     key_analysis_sha256: str | None = None
     grid_repair_sha256: str | None = None
+    grid_source: str | None = None
+    """"engine" when grids were left to Engine DJ (convert --no-grids); verify
+    then checks only that each beatData decodes. None: grids from rekordbox."""
 
 
 @dataclass
@@ -254,6 +257,8 @@ class ConversionReport:
     # Set by build_library for an incremental run with the "needs analysis"
     # playlist enabled: name, created, skipped_reason, tracks [{engine_id, path}].
     analysis_playlist: dict[str, Any] | None = None
+    # Set by build_library for convert --no-grids: source, kept, empty, note.
+    grids: dict[str, Any] | None = None
 
     def add_skip(
         self,
@@ -333,6 +338,7 @@ class ConversionReport:
             "grid_repair": self.grid_repair,
             "incremental": self.incremental,
             "analysis_playlist": self.analysis_playlist,
+            "grids": self.grids,
             "fatal": self.fatal,
             "fatal_message": self.fatal_message,
             "provenance": (
@@ -393,6 +399,14 @@ class ConversionReport:
                 )
             else:
                 lines.append(f"Incremental:       not used, full rebuild ({inc.get('reason')})")
+        if self.grids is not None:
+            grids = self.grids
+            lines.append(
+                f"Beatgrids:         left to Engine DJ; {grids['kept']} kept from Engine, "
+                f"{grids['empty']} without a grid (Engine analyses them)"
+            )
+            if grids.get("note"):
+                lines.append(f"                   {grids['note']}")
         if self.analysis_playlist is not None:
             ap = self.analysis_playlist
             if ap["created"]:
