@@ -157,8 +157,8 @@ together with **Update existing library**: an update keeps the grids made or
 edited in Engine for audio files that have not changed, and the `~converted`
 playlist lists the tracks that still have no grid (also when waveforms are
 filled). A rebuild without the update, or a conversion with the switch off,
-replaces them. Whether Engine analyses such tracks on its own has not been
-confirmed on hardware yet.
+replaces them. Engine DJ analyses such tracks on its own when automatic
+analysis is enabled in its settings.
 
 ## Experimental grid repair
 
