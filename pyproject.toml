@@ -1,6 +1,6 @@
 [project]
 name = "rb2engine"
-version = "0.8.0"
+version = "0.9.0"
 description = "Convert a rekordbox USB export into an Engine DJ library, in place, without duplicating your music"
 readme = "README.md"
 license = "MIT"
