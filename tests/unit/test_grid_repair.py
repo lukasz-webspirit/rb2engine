@@ -87,6 +87,16 @@ def test_uniform_shift_and_phase_preserve_tempo_and_original(track, offset, phas
     assert track.adjusted_beatgrid is None
 
 
+def test_offset_is_measured_from_engines_time_origin(track):
+    # map_track moves the grid onto Engine's origin first, so the detector's
+    # beats (in Engine's clock) already agree: nothing is left to repair.
+    moved = dataclasses.replace(track, origin_samples=2257)
+    result = repair.assess(moved, predictions(track, (-2257 / 44100,) * 3, (3,) * 3))
+    assert result["sample_shift"] == 0
+    unmoved = repair.assess(track, predictions(track, (-2257 / 44100,) * 3, (3,) * 3))
+    assert unmoved["sample_shift"] == -2257
+
+
 @pytest.mark.parametrize("bad_index", [0, 1, 2])
 @pytest.mark.parametrize("problem", ["phase", "offset", "empty", "half_tempo", "double_tempo"])
 def test_only_majority_accepts_two_matching_passages(track, bad_index, problem):
@@ -232,7 +242,13 @@ def test_replay_and_tamper_guards(library, monkeypatch):
     adjusted, record = repair.repair_library(library)
     assert repair.replay_repairs(library, record) == adjusted
     repair.validate_inputs(adjusted, record)
-    for key, value in [("schema", 0), ("mode", "invalid"), ("tracks", [])]:
+    for key, value in [
+        ("schema", 0),
+        ("mode", "invalid"),
+        ("tracks", []),
+        # Shifts recorded before the time-origin correction already include it.
+        ("policy", "separated-passages-fixed-tempo-v1"),
+    ]:
         with pytest.raises(FatalError):
             repair.replay_repairs(library, {**record, key: value})
     for key, value in [
@@ -243,6 +259,7 @@ def test_replay_and_tamper_guards(library, monkeypatch):
         ("status", "bad"),
         ("source_grid_sha256", "changed"),
         ("audio_sha256", "changed"),
+        ("origin_samples", 2257),
     ]:
         altered = copy.deepcopy(record)
         altered["tracks"][0][key] = value

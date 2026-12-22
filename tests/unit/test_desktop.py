@@ -248,3 +248,31 @@ def test_update_controls_are_rendered() -> None:
                     'id="update-option"', "updateNote", "analysisFilled"):
         assert element in html
     assert 'id="incremental" checked' not in html  # Update is off by default
+
+
+def test_no_grids_reaches_the_build_and_overrides_repair(
+    drive: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rb2engine.gridrepair import repair
+
+    def no_repair(*_: object, **__: object) -> None:
+        raise AssertionError("grid repair must not run when grids are left to Engine")
+
+    monkeypatch.setattr(repair, "repair_library", no_repair, raising=False)
+    service = DesktopService()
+    service.inspect_drive(str(drive))
+    wait(service)
+    assert service.convert_drive(True, True, False, repair_grid=True, no_grids=True)["ok"]
+    state = wait(service)
+    assert state["status"] in ("complete", "warning"), state
+    assert state["result"]["grids"]["source"] == "engine"
+    assert state["result"]["grid_repair"] is None
+    assert "left to Engine DJ" in state["details"]
+    assert service.verify_drive()["ok"]
+    assert wait(service)["status"] == "verified"
+
+
+def test_no_grids_control_is_rendered_off() -> None:
+    html = render_html()
+    assert 'id="no-grids"' in html and "noGridsHelp" in html
+    assert 'id="no-grids" checked' not in html

@@ -255,6 +255,15 @@ def _emit_report(
 @click.option("--grid-mode", type=click.Choice(["strict", "majority"]), default="strict",
               show_default=True, help="Grid repair agreement: all 3 passages or any 2.")
 @click.option(
+    "--no-grids",
+    is_flag=True,
+    help=(
+        "Leave beatgrids to Engine DJ: write no rekordbox grid and mark tracks "
+        "unanalysed so Engine builds its own. With --incremental, grids made or "
+        "edited in Engine are kept for unchanged audio."
+    ),
+)
+@click.option(
     "--incremental",
     is_flag=True,
     help=(
@@ -269,7 +278,8 @@ def _emit_report(
     show_default=True,
     help=(
         "With --incremental: add a last top-level playlist holding the tracks "
-        "that still need analysis in Engine DJ (no overview waveform). "
+        "that still need analysis in Engine DJ (no overview waveform, or no "
+        "grid with --no-grids). "
         "Never created by a full conversion."
     ),
 )
@@ -291,6 +301,7 @@ def convert_cmd(
     no_artwork: bool,
     repair_grid: bool,
     grid_mode: str,
+    no_grids: bool,
     incremental: bool,
     analysis_playlist: bool,
     analysis_playlist_name: str,
@@ -307,6 +318,10 @@ def convert_cmd(
         raise click.UsageError("DRIVE is required (the mount point of the stick)")
     if not analysis_playlist_name.strip():
         raise click.UsageError("--analysis-playlist-name must not be empty")
+    if no_grids and repair_grid:
+        raise click.UsageError(
+            "--repair-grid adjusts rekordbox grids; it cannot be used with --no-grids"
+        )
 
     # Imported lazily so `--help` and `--version` stay fast and do not pull in
     # the parser/writer stack.
@@ -378,6 +393,7 @@ def convert_cmd(
             on_progress=progress,
             incremental=incremental,
             analysis_playlist_name=analysis_playlist_name if analysis_playlist else None,
+            no_grids=no_grids,
         )
     except UnsupportedFormatError as exc:
         progress.close()
@@ -425,6 +441,14 @@ def convert_cmd(
             f"{len(analysis['tracks'])} track(s) need analysis: open playlist "
             f"{analysis['name']!r} in Engine DJ, select all and choose Analyze"
         )
+    grids = report.grids
+    if grids is not None:
+        click.echo(
+            f"beatgrids left to Engine DJ: {grids['kept']} kept from Engine, "
+            f"{grids['empty']} to be analysed in Engine"
+        )
+        if grids.get("note"):
+            click.echo(f"note: {grids['note']}", err=True)
     if counters.tracks_skipped:
         click.echo(f"{counters.tracks_skipped} track(s) skipped — see the report")
         ctx.exit(1)

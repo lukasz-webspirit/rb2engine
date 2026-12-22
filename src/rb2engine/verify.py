@@ -319,6 +319,8 @@ def verify_library(
             engine_lib=engine_lib,
             with_artwork=with_artwork,
             sample=sample,
+            # --no-grids publishes leave grids to Engine DJ: nothing to diff.
+            engine_grids=bool(recorded and recorded.get("grid_source") == "engine"),
         )
     finally:
         conn.close()
@@ -492,6 +494,7 @@ def _verify_against_open_db(
     engine_lib: Path,
     with_artwork: bool,
     sample: int | None,
+    engine_grids: bool = False,
 ) -> VerifyResult:
     db_tracks = _load_db_tracks(conn)
     by_path = {t.path: t for t in db_tracks}
@@ -519,6 +522,7 @@ def _verify_against_open_db(
             drive_root=drive_root,
             engine_lib=engine_lib,
             discrepancies=discrepancies,
+            engine_grids=engine_grids,
         )
         if len(discrepancies) > before:
             mismatched += 1
@@ -592,6 +596,7 @@ def _compare_track(
     drive_root: Path,
     engine_lib: Path,
     discrepancies: list[Discrepancy],
+    engine_grids: bool = False,
 ) -> None:
     rb_id = src.rb_id
     expected = map_track(
@@ -642,7 +647,7 @@ def _compare_track(
     # trackData.key ordinal (blob) — may differ from Track.key only when key
     # is None (blob stores 0); compare against mapper expectation.
     _compare_track_data_blob(rb_id, expected, db, discrepancies)
-    _compare_beatgrid(rb_id, expected, db, discrepancies)
+    _compare_beatgrid(rb_id, expected, db, discrepancies, engine_grids=engine_grids)
     _compare_quick_cues(rb_id, expected, db, discrepancies)
     _compare_loops(rb_id, expected, db, discrepancies)
 
@@ -685,7 +690,15 @@ def _compare_beatgrid(
     expected: Any,
     db: _DbTrack,
     discrepancies: list[Discrepancy],
+    *,
+    engine_grids: bool = False,
 ) -> None:
+    """Diff both grids against rekordbox; with *engine_grids*, decode only.
+
+    *engine_grids* is set when the publish left grids to Engine DJ
+    (``convert --no-grids``): the grid is then empty or Engine's own, and
+    rekordbox is no oracle for it.
+    """
     try:
         bd = decode_beat_data(db.beat_data or b"")
     except (ValueError, Exception) as exc:  # noqa: BLE001
@@ -702,6 +715,8 @@ def _compare_beatgrid(
         )
         return
 
+    if engine_grids:
+        return
     # Verify both numbered grids, including the intentionally adjusted one.
     for name, expected_grid, actual_grid in (
         ("default", expected.beat_grid.default_markers, bd.default_beat_grid.markers),

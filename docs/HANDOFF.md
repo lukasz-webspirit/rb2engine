@@ -275,6 +275,70 @@ without converting and has not reported back yet):
   needs analysis then, so the list is pointless).
 - Desktop: Update off by default until the hardware checks pass.
 
+## 4. `convert --no-grids` (branch `feature/no-grids`, off `feature/ratings-incremental`)
+
+Leaves beatgrids to Engine DJ. Full design in `docs/grid-alignment.md`.
+
+- `build_library(no_grids=True)`: every track gets an empty grid
+  (`is_beatgrid_set=0`) and `isAnalyzed=0`, except, on an incremental run,
+  tracks whose previous `beatData` Engine made or edited
+  (`carry.engine_grid_to_keep`: same audio stamp, set, has markers, same
+  sample rate, differs from today's rekordbox grid). Those get the old bytes
+  verbatim and `isAnalyzed=1`.
+- `~converted` also lists `isAnalyzed = 0` tracks when `no_grids`; the desktop
+  app creates it even with waveform filling on, in that mode.
+- `ProvenanceRecord.grid_source = "engine"`; `verify` then only decodes
+  `beatData`. Report section `grids` = `{source, kept, empty, note}`.
+- CLI rejects `--no-grids --repair-grid`; the desktop service ignores repair
+  when both are set. Checkbox `#no-grids` hides `#repair-option`.
+- Tests: `tests/unit/test_no_grids.py` (15) + 2 in `test_desktop.py`.
+
+Hardware checks:
+8. Partly done (2026-12-22): Engine DJ Desktop, with automatic analysis
+   enabled in its settings, starts analysing the `isAnalyzed=0` tracks by
+   itself. Cues were kept but appeared about 50 ms late after analysis.
+   Cause found and fixed (see "Time origin" below).
+   Probe re-run (2026-12-22, 4,023 tracks, 484 more than the run the rule
+   was derived from): median `residual_ms` under 1 ms in every group with
+   more than two tracks (Info/LAME 1,973: -0.3; Info/Lavc 611: -0.3; plain
+   1,332: -0.5; M4A 5: -0.6; WAV/AIFF/FLAC 38: about 0). 86% of all tracks
+   within 10 ms of Engine's grid, against 30% uncorrected; the rest are
+   mostly beat or half-beat disagreements between the two analyses. Engine
+   rewrote no cues. Off: the two `Info/Lavf delay=0` tracks (+13 ms) and the
+   one `Xing` without encoder (+34 ms); `plain +junk` (8) about -5 ms.
+   The probe compares Engine's grid with rekordbox's raw beats, so it proves
+   the correction amount, not that the stick holds converted positions.
+   Still to do on hardware: after reconverting, check that hot cues land on
+   the beat on the player. Loops and key not checked yet.
+
+Time origin (fixes check 8; design and measurements in `docs/grid-alignment.md`):
+
+- Engine never rewrote cues (`cues_rewritten` false on all 3,539 tracks). In
+  lossy files rekordbox counts samples from earlier than Engine: MP3 Info
+  frame and/or encoder+decoder delay, M4A priming.
+- `reader/origin.py` `origin_samples(path, rate, waveform_entries)`; reader
+  stores it on `SourceTrack.origin_samples`; `mapper.track.to_engine_origin`
+  moves beats, cues and loops (cues/loops not below 0, loops keep length).
+  `anlz.waveform_entry_count` reads PWV5/PWV3 headers only (seeks).
+- `mpeg_header` moved from `overviews/decoder.py` to `reader/origin.py`
+  (the reader must not need numpy); decoder re-imports it.
+- Grid repair measures from Engine's origin; `POLICY` is now `...-v2` and rows
+  store `origin_samples`, so older records are refused.
+- `carry.engine_grid_to_keep(origin_samples=...)` drops pre-fix rekordbox
+  grids (`_same_beats`: within 1 sample, end marker ignored).
+- The deciding evidence: Lavc files split 24/51 ms with identical headers;
+  only rekordbox's waveform length separated them (0-1 vs 4-5 entries over the
+  header's frame count). Unexplained why rekordbox decodes the Info frame in
+  some FFmpeg files. Two `Info/Lavf delay=0` tracks measured 24 ms where the
+  rule gives 12 ms; one `Xing` file without encoder tag measured 34 ms (rule: 0).
+- Tests: `tests/unit/test_origin.py` (incl. end-to-end convert+verify on an
+  MP3), `TestTimeOrigin` in `test_map_track.py`, plus cases in
+  `test_no_grids.py` and `test_grid_repair.py`.
+
+9. Edit one grid in Engine DJ, run `convert --incremental --no-grids`, and
+   confirm the edit survives on the player.
+10. What the player does with an ungridded track that was never analysed.
+
 ## Known pre-existing failures (not caused by this branch)
 
 Fail identically on `cf5eec2`. On this machine only

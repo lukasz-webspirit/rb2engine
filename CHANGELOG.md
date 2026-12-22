@@ -1,5 +1,33 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `convert --no-grids` (experimental): leave beatgrids to Engine DJ. Tracks are
+  written without rekordbox's grid and with `isAnalyzed = 0`, so Engine builds
+  its own. With `--incremental`, a grid Engine made or edited is kept verbatim
+  for audio whose size and mtime are unchanged; rekordbox grids written by an
+  earlier conversion are not mistaken for Engine's. The `~converted` playlist
+  also lists tracks that still have no grid. Cannot be combined with
+  `--repair-grid`. Report section `grids`; the provenance record gains
+  `grid_source: "engine"`, and `verify` then checks only that each `beatData`
+  decodes. Desktop app: **Leave beatgrids to Engine DJ** (off by default; hides
+  grid repair).
+
+### Fixed
+
+- Hot cues, loops and beatgrids are moved onto Engine DJ's time origin. In
+  lossy files rekordbox counts samples from an earlier point than Engine, so
+  they sat up to 51 ms late in Engine: by 2257 samples (51.2 ms at 44.1 kHz) on
+  MP3s with a LAME Info frame, by 1105 or 2257 on MP3s from FFmpeg (Lavc/Lavf),
+  and by the encoder priming (2112 samples) on store-bought M4As. Plain MP3,
+  WAV, AIFF and FLAC are unchanged. Applied in default mode and with
+  `--no-grids`; `verify` expects the moved positions, so a library converted
+  by an earlier version reports cue and grid differences until reconverted.
+  Grid-repair records from earlier versions are refused (reconvert), because
+  their shifts already contain the origin.
+
 ## [0.9.0] - 2026-12-22
 
 ### Added

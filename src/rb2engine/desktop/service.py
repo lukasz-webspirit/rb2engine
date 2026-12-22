@@ -119,6 +119,7 @@ class DesktopService:
         fill_waveforms: bool = False,
         repair_grid: bool = False, grid_mode: str = "strict",
         incremental: bool = False, analysis_playlist: bool = True,
+        no_grids: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
             if self._inspection is None:
@@ -135,7 +136,9 @@ class DesktopService:
                                       repair_grid, grid_mode,
                                       # Updating needs a library to update.
                                       incremental and bool(checked["existing"]),
-                                      analysis_playlist),
+                                      analysis_playlist,
+                                      # Engine owns the grids then; nothing to repair.
+                                      no_grids),
             )
 
     def fill_waveforms(self, confirmed: bool) -> dict[str, Any]:
@@ -225,6 +228,7 @@ class DesktopService:
         fill_waveforms: bool = False,
         repair_grid: bool = False, grid_mode: str = "strict",
         incremental: bool = False, analysis_playlist: bool = True,
+        no_grids: bool = False,
     ) -> None:
         root = Path(checked["path"])
         engine = root / "Engine Library"
@@ -262,7 +266,7 @@ class DesktopService:
                     self._inspection = None
                 self._update(summary=None)
                 raise FatalError("The export changed during key analysis. Inspect it again.")
-        if repair_grid:
+        if repair_grid and not no_grids:
             from rb2engine.gridrepair.repair import repair_library, validate_inputs
 
             library, report.grid_repair = repair_library(
@@ -271,9 +275,11 @@ class DesktopService:
             validate_inputs(library, report.grid_repair)
         self._progress("building library", 0, 0)
         # Filling waveforms below leaves nothing for Engine DJ to analyse, and
-        # the playlist would list tracks that have waveforms by then.
+        # the playlist would list tracks that have waveforms by then. Without
+        # grids, Engine still has to analyse every track that has none.
         playlist_name = (
-            ANALYSIS_PLAYLIST_NAME if incremental and analysis_playlist and not fill_waveforms
+            ANALYSIS_PLAYLIST_NAME
+            if incremental and analysis_playlist and (no_grids or not fill_waveforms)
             else None
         )
         database = build_library(library, drive_root=root, report=report,
@@ -281,10 +287,11 @@ class DesktopService:
                                  backup_existing=True, allow_existing=replace,
                                  target_schema=(3, 0, 2) if fill_waveforms else None,
                                  incremental=incremental,
-                                 analysis_playlist_name=playlist_name)
+                                 analysis_playlist_name=playlist_name,
+                                 no_grids=no_grids)
         notices = list(library.warnings)
         analysis_text = ""
-        if incremental and analysis_playlist and fill_waveforms:
+        if incremental and analysis_playlist and fill_waveforms and not no_grids:
             analysis_text += (
                 f"\n{ANALYSIS_PLAYLIST_NAME!r} not created: missing waveforms are filled "
                 "instead.\n"
@@ -321,7 +328,8 @@ class DesktopService:
                              "counters": counters, "verified": None,
                              "grid_repair": report.grid_repair,
                              "incremental": report.incremental,
-                             "analysis_playlist": report.analysis_playlist},
+                             "analysis_playlist": report.analysis_playlist,
+                             "grids": report.grids},
                      details=report.render_text() + analysis_text + "\n\n" + "\n".join(notices))
         if fill_waveforms:
             from rb2engine.desktop.waveforms import describe, fill

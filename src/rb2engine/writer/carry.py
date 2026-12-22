@@ -28,6 +28,10 @@ Everything else (tags, beatgrid, cues, loops, rating, playlists) is mapped from
 rekordbox exactly as a full rebuild would, so rekordbox stays the source of
 truth. Edits made in Engine to those fields are still replaced.
 
+The one exception is ``convert --no-grids``, which hands beatgrids to Engine:
+there the grid Engine DJ built or edited is carried for unchanged audio (see
+``engine_grid_to_keep``) instead of being replaced by an empty one.
+
 The per-file stamps live in ``Engine Library/rb2engine-state.json``. The state
 is advisory: if it is missing, unreadable or belongs to a different library,
 the build falls back to a full rebuild and says so in the report.
@@ -67,6 +71,7 @@ class PriorTrack:
     art_key: str | None
     overview: bytes | None
     track_data: bytes | None
+    beat_data: bytes | None = None
 
 
 class PriorArtwork(Mapping[str, bytes]):
@@ -267,11 +272,11 @@ def load_prior(engine_lib: Path, m_db_path: Path) -> PriorLibrary:
         max_id = 0
         rows = conn.execute(
             "SELECT t.id, t.path, t.pdbImportKey, t.albumArtId, "
-            "p.overviewWaveFormData, p.trackData "
+            "p.overviewWaveFormData, p.trackData, p.beatData "
             "FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id "
             "ORDER BY t.id"
         )
-        for raw_id, path, pdb_key, art_id, overview, track_data in rows:
+        for raw_id, path, pdb_key, art_id, overview, track_data, beat_data in rows:
             track_id = int(raw_id)
             max_id = max(max_id, track_id)
             if not path:
@@ -290,6 +295,7 @@ def load_prior(engine_lib: Path, m_db_path: Path) -> PriorLibrary:
                 art_key=art_key,
                 overview=bytes(overview) if overview else None,
                 track_data=bytes(track_data) if track_data else None,
+                beat_data=bytes(beat_data) if beat_data else None,
             )
             prior.by_path.setdefault(pt.path, pt)
             if rb_id is not None:
@@ -406,6 +412,96 @@ def can_carry_waveform(plan: TrackPlan, stamp: FileStamp | None) -> bool:
     )
 
 
+def _grid_signature(markers: Iterable[Any]) -> list[tuple[int, int, int]]:
+    """Marker identity as verify compares it (whole samples, numbering)."""
+    return [(int(m.sample_offset), int(m.beat_number), int(m.number_of_beats)) for m in markers]
+
+
+def _same_beats(stored: Iterable[Any], today: Iterable[Any], origin: int) -> bool:
+    """Whether *stored* is *today*'s grid moved *origin* samples later.
+
+    The end marker is left out: it is extrapolated past the track's end, so
+    moving the beats can move it by a whole beat. Offsets match within a
+    sample (whole-sample truncation on either side).
+    """
+    old, new = list(stored), list(today)
+    if len(old) < 2 or len(old) != len(new):
+        return False
+    return all(
+        int(a.beat_number) == int(b.beat_number)
+        and abs(float(a.sample_offset) - (float(b.sample_offset) + origin)) <= 1
+        for a, b in zip(old[:-1], new[:-1], strict=True)
+    )
+
+
+def engine_grid_to_keep(
+    plan: TrackPlan,
+    stamp: FileStamp | None,
+    *,
+    sample_rate: float,
+    rekordbox_grid: Any,
+    origin_samples: int = 0,
+) -> Any | None:
+    """The previous database's grid for this track when Engine made or edited it.
+
+    Used by ``convert --no-grids``. Returns an ``EngineBeatGrid`` or None.
+
+    Kept only when the very same audio file is unchanged (size + mtime), the
+    stored grid decodes, is set, has markers at the same sample rate, and is
+    not simply the grid rekordbox gives today. The last rule keeps a library
+    converted before ``--no-grids`` from holding on to rekordbox's grids: those
+    were written by us, not by Engine, and are dropped like any other.
+    Grids written before positions were moved to Engine's time origin are
+    rekordbox's grid moved back by *origin_samples*, and are dropped too.
+    """
+    from rb2engine.ir_engine import EngineBeatGrid, EngineBeatMarker
+    from rb2engine.writer.blobs import decode_beat_data
+
+    pt = plan.prior
+    if pt is None or pt.beat_data is None or pt.stamp is None or stamp != pt.stamp:
+        return None
+    try:
+        data = decode_beat_data(pt.beat_data)
+    except ValueError as exc:
+        logger.warning("track %s: not keeping Engine grid: %s", plan.engine_id, exc)
+        return None
+    default = data.default_beat_grid.markers
+    adjusted = data.adjusted_beat_grid.markers
+    if not data.is_beatgrid_set or not (default or adjusted):
+        return None
+    if data.sample_rate != sample_rate:
+        return None
+    if rekordbox_grid is not None and (
+        _grid_signature(default) == _grid_signature(rekordbox_grid.default_markers)
+        and _grid_signature(adjusted) == _grid_signature(rekordbox_grid.adjusted_markers)
+    ):
+        return None
+    if (
+        rekordbox_grid is not None
+        and origin_samples
+        and _same_beats(default, rekordbox_grid.default_markers, origin_samples)
+        and _same_beats(adjusted, rekordbox_grid.adjusted_markers, origin_samples)
+    ):
+        return None
+
+    def markers(grid: Iterable[Any]) -> list[Any]:
+        return [
+            EngineBeatMarker(
+                sample_offset=m.sample_offset,
+                beat_number=m.beat_number,
+                number_of_beats=m.number_of_beats,
+                unknown=m.unknown,
+            )
+            for m in grid
+        ]
+
+    return EngineBeatGrid(
+        default_markers=markers(default),
+        adjusted_markers=markers(adjusted),
+        is_beatgrid_set=True,
+    )
+
+
 # ---------------------------------------------------------------------------
 # state file
 # ---------------------------------------------------------------------------
@@ -501,6 +597,7 @@ __all__ = [
     "artwork_cache",
     "can_carry_waveform",
     "describe_prior_mismatch",
+    "engine_grid_to_keep",
     "file_stamp",
     "load_prior",
     "normalise_audio_path",

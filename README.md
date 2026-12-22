@@ -253,6 +253,36 @@ target schema or UUID changed, `--incremental` falls back to a full rebuild and
 the report says why. Edits made *in Engine* (on the player or in Engine DJ) to
 tags, cues or ratings are still replaced by rekordbox's values.
 
+### Letting Engine DJ make the grids
+
+By default every track gets the grid rekordbox exported. To set grids in
+Engine DJ instead:
+
+```bash
+rb2engine convert /Volumes/MY_USB --incremental --no-grids
+```
+
+- Tracks are written **without a grid** and marked as not analysed. With
+  automatic analysis enabled in its settings, Engine DJ analyses them as soon
+  as it opens the library. Otherwise open the `~converted` playlist, select all
+  and choose *Analyze*. Then adjust any grid by hand.
+- Later runs with `--incremental --no-grids` **keep the grids Engine made or
+  you edited**, as long as the audio file is unchanged (same size and
+  modification time). Changed audio gets no grid and goes back into
+  `~converted`.
+- Always pass both flags. A run without `--incremental` rebuilds in full and
+  drops every Engine grid; a run without `--no-grids` writes rekordbox's grids
+  over them.
+- BPM, key, cues and loops still come from rekordbox, and Engine's own BPM
+  value is replaced on every run. Cues and loops are stored as sample
+  positions, so they don't move with the grid.
+- `--repair-grid` cannot be combined with it. `verify` checks only that each
+  grid is readable, since rekordbox no longer describes it.
+
+This is experimental. Engine DJ's automatic analysis of these tracks has been
+seen working; whether analysis keeps rekordbox's cues, loops and key, and what
+a player does with a track that was never analysed, have not been confirmed.
+
 ### When something looks wrong
 
 `doctor` first. It is read-only and tells you what rb2engine sees:
@@ -275,6 +305,7 @@ rather than failing with a bare error. See
 |---|---|
 | `--dry-run` | Parse and map, write nothing |
 | `--incremental` | Keep Engine ids, carried waveforms and artwork from the existing library |
+| `--no-grids` | Experimental: leave beatgrids to Engine DJ (see *Letting Engine DJ make the grids*) |
 | `--no-analysis-playlist` | With `--incremental`: skip the `~converted` "needs analysis" playlist |
 | `--analysis-playlist-name NAME` | Title for that playlist (default `~converted`) |
 | `--no-artwork` | Skip cover-art extraction |
@@ -296,7 +327,7 @@ Still: **it's a DJ library. Back it up before you point a new tool at it.**
 
 ## Things worth knowing
 
-**Re-running `convert` rebuilds from scratch** unless you pass `--incremental`. The Engine library is derived data. Edits made *in Engine* to the converted library are not preserved in either mode — re-export from rekordbox, re-run, and you get a library that matches it.
+**Re-running `convert` rebuilds from scratch** unless you pass `--incremental`. The Engine library is derived data. Edits made *in Engine* to the converted library are not preserved in either mode — re-export from rekordbox, re-run, and you get a library that matches it. The one exception is beatgrids with `--incremental --no-grids`.
 
 **Ratings.** rekordbox stores 0–5 stars; Engine stores 0–100 (20 per star). Converted ratings are scaled, so a 3-star track shows 3 stars in Engine.
 

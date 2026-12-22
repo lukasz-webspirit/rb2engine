@@ -232,7 +232,7 @@ def _insert_one_track(
             None,  # timeLastPlayed
             0,  # isPlayed
             file_type,
-            1,  # isAnalyzed — we write performance blobs
+            1 if track.is_analyzed else 0,  # isAnalyzed: 0 leaves the grid to Engine
             track.date_created,
             track.date_added,
             1,  # isAvailable

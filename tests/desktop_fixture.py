@@ -20,29 +20,35 @@ from tests.unit.test_pdb import (
 
 def make_drive(
     root: Path, *, tone: bool = False, analysis: bool = False, duration: int | None = None,
+    mp3: bytes | None = None, waveform_entries: int | None = None,
 ) -> Path:
+    """*mp3*: write these bytes as /Contents/test.mp3 instead of the WAV.
+    *waveform_entries*: add a PWV5 detailed waveform of that length to the EXT."""
     root.mkdir(parents=True, exist_ok=True)
     (root / "PIONEER" / "rekordbox").mkdir(parents=True, exist_ok=True)
     (root / "PIONEER" / "USBANLZ").mkdir(exist_ok=True)
     (root / "Contents").mkdir(exist_ok=True)
-    audio = root / "Contents" / "test.wav"
+    audio = root / "Contents" / ("test.mp3" if mp3 is not None else "test.wav")
     duration = duration if duration is not None else 30 if tone else 4 if analysis else 1
-    with wave.open(str(audio), "wb") as stream:
-        stream.setnchannels(2)
-        stream.setsampwidth(2)
-        stream.setframerate(44100)
-        if tone:
-            # Authored A-minor chord; integration input, not an accuracy benchmark.
-            for second in range(duration):
-                frames = bytearray()
-                for sample in range(44100):
-                    t = second + sample / 44100
-                    value = int(1600 * sum(math.sin(2 * math.pi * f * t)
-                                           for f in (220, 261.6256, 329.6276)))
-                    frames.extend(struct.pack("<hh", value, value))
-                stream.writeframes(frames)
-        else:
-            stream.writeframes(bytes(44100 * 4 * duration))
+    if mp3 is not None:
+        audio.write_bytes(mp3)
+    else:
+        with wave.open(str(audio), "wb") as stream:
+            stream.setnchannels(2)
+            stream.setsampwidth(2)
+            stream.setframerate(44100)
+            if tone:
+                # Authored A-minor chord; integration input, not an accuracy benchmark.
+                for second in range(duration):
+                    frames = bytearray()
+                    for sample in range(44100):
+                        t = second + sample / 44100
+                        value = int(1600 * sum(math.sin(2 * math.pi * f * t)
+                                               for f in (220, 261.6256, 329.6276)))
+                        frames.extend(struct.pack("<hh", value, value))
+                    stream.writeframes(frames)
+            else:
+                stream.writeframes(bytes(44100 * 4 * duration))
     analyze_path = ""
     if analysis:
         from tests.unit.test_anlz import _pcob, _pcpt, _pmai, _pqt2_minimal, _pqtz
@@ -57,13 +63,18 @@ def make_drive(
         dat.write_bytes(_pmai([_pqtz(beats)]))
         optional = bytearray(_pqt2_minimal())
         struct.pack_into(">I", optional, 16, 0x02000002)
-        dat.with_suffix(".EXT").write_bytes(_pmai([
-            bytes(optional), _pcob(1, [_pcpt(1, 1250)]),
-        ]))
+        ext_tags = [bytes(optional), _pcob(1, [_pcpt(1, 1250)])]
+        if waveform_entries is not None:
+            ext_tags.append(
+                b"PWV5" + struct.pack(">IIIII", 24, 24 + 2 * waveform_entries, 2,
+                                      waveform_entries, 0x960305)
+                + bytes(2 * waveform_entries)
+            )
+        dat.with_suffix(".EXT").write_bytes(_pmai(ext_tags))
     size = 4096
     pages = {0: _file_header(len_page=size, tables=[(0, 1, 1), (7, 2, 2), (8, 3, 3)])}
     rows = [
-        (0, _track_row(tid=1, title="First Light", file_path="/Contents/test.wav",
+        (0, _track_row(tid=1, title="First Light", file_path=f"/Contents/{audio.name}",
                        duration=duration, file_size=audio.stat().st_size,
                        tempo=12000 if analysis else 12800, analyze_path=analyze_path)),
         (7, _playlist_tree_row(parent_id=0, sort_order=0, pl_id=1,

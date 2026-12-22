@@ -148,6 +148,18 @@ MSYS2 UCRT64 environment with GCC, make, pkgconf and nasm installed. The workflo
 uploads its SHA-256 file plus separate native-renderer smoke evidence.
 The desktop dependency is optional; ordinary CLI installs do not require it.
 
+## Leaving beatgrids to Engine DJ
+
+**Leave beatgrids to Engine DJ** (off by default) writes tracks without
+rekordbox's grids and marks them as not analysed, so Engine DJ builds its own
+grids, which you can then edit. Grid repair is hidden while it is on. Use it
+together with **Update existing library**: an update keeps the grids made or
+edited in Engine for audio files that have not changed, and the `~converted`
+playlist lists the tracks that still have no grid (also when waveforms are
+filled). A rebuild without the update, or a conversion with the switch off,
+replaces them. Engine DJ analyses such tracks on its own when automatic
+analysis is enabled in its settings.
+
 ## Experimental grid repair
 
 The **Try grid offset repair (experimental)** switch is off by default. When

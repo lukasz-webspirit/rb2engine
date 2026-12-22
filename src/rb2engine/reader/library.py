@@ -22,8 +22,9 @@ from pathlib import Path
 
 from rb2engine.ir import SourceArtwork, SourceLibrary, SourceTrack
 from rb2engine.progress import ProgressCallback
-from rb2engine.reader.anlz import read_anlz
+from rb2engine.reader.anlz import read_anlz, waveform_entry_count
 from rb2engine.reader.artwork import SOURCE_EMBEDDED, extract_artwork
+from rb2engine.reader.origin import origin_samples
 from rb2engine.reader.pdb import parse_export_pdb
 from rb2engine.reader.scan import resolve_anlz_paths, scan_drive
 
@@ -89,6 +90,7 @@ def read_library(
         cues = track.cues
         artwork = track.artwork
 
+        paths = None
         if with_anlz and track.analyze_path:
             try:
                 paths = resolve_anlz_paths(drive_root, track.analyze_path)
@@ -108,8 +110,16 @@ def read_library(
             cached = _cached_artwork(track.resolved_path, artwork_cache)
             artwork = cached[0] if cached is not None else extract_artwork(track.resolved_path)
 
+        origin = track.origin_samples
+        if with_anlz and track.resolved_path is not None:
+            origin = origin_samples(
+                track.resolved_path,
+                track.sample_rate,
+                waveform_entry_count(paths.ext) if paths is not None else None,
+            )
+
         tracks[tid] = dataclasses.replace(
-            track, beatgrid=beatgrid, cues=cues, artwork=artwork
+            track, beatgrid=beatgrid, cues=cues, artwork=artwork, origin_samples=origin
         )
         if on_progress is not None:
             on_progress("reading tracks", done, total)
