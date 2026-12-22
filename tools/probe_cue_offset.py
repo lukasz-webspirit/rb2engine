@@ -18,6 +18,12 @@ MP3s are grouped by what their first audio frame carries: a Xing/Info/VBRI
 header, the encoder named in it, and the LAME encoder delay. The ID3 tag is
 skipped first, so large embedded artwork does not hide the header.
 
+For lossy files, the CSV also records what might separate files with the same
+group but different offsets: the full encoder string, the LAME tag CRC and end
+padding, the header frame's size and bitrate, the ID3 tag, and what ffprobe
+reports (stream encoder tag, start_pts, the first packet's skip_samples), plus
+decoder.py's model of Engine's reader start offset and AAC origin.
+
 Usage (from the repo root, with the stick mounted and some tracks analysed):
 
     .venv/bin/python tools/probe_cue_offset.py /Volumes/STICK
@@ -37,10 +43,19 @@ from itertools import pairwise
 from pathlib import Path
 
 from rb2engine.mapper.track import map_track
-from rb2engine.overviews.decoder import mpeg_header
+from rb2engine.overviews.decoder import UnsupportedAudio, mpeg_header, probe, timing_plan
 from rb2engine.reader.library import read_library
 from rb2engine.writer.blobs import decode_beat_data, decode_quick_cues
 
+FFPROBE_COLUMNS = (
+    "stream_encoder",
+    "start_pts",
+    "skip_samples",
+    "first_packet_pts",
+    "reader_start_offset",
+    "rgb_timestamp_offset",
+    "ffprobe_error",
+)
 BIN_MS = 10
 LOW_MS, HIGH_MS = -60, 110
 
@@ -54,6 +69,16 @@ def _id3_end(head: bytes) -> int:
     return 10 + size + (10 if head[5] & 0x10 else 0)
 
 
+def _crc16(data: bytes) -> int:
+    """CRC-16/ARC, as LAME computes over the first 190 bytes of its frame."""
+    crc = 0
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc
+
+
 def mp3_kind(path: Path) -> dict[str, object]:
     """Describe the first MPEG frame: header tag, encoder, LAME delay, junk."""
     info: dict[str, object] = {"tag": "?", "encoder": "", "delay": None, "junk": 0}
@@ -61,6 +86,8 @@ def mp3_kind(path: Path) -> dict[str, object]:
         with path.open("rb") as f:
             head = f.read(10)
             start = _id3_end(head)
+            info["id3"] = f"2.{head[3]}" if start else ""
+            info["id3_bytes"] = start
             f.seek(start)
             data = f.read(65536)
     except OSError:
@@ -75,6 +102,9 @@ def mp3_kind(path: Path) -> dict[str, object]:
         ):
             continue
         info["junk"] = offset
+        info["frame_bytes"] = header["frame_bytes"]
+        word = int.from_bytes(data[offset : offset + 4], "big")
+        info["frame_bitrate_index"] = (word >> 12) & 15
         at = offset + 4 + int(header["side_info_bytes"])
         tag = data[at : at + 4]
         if data[offset + 36 : offset + 40] == b"VBRI":
@@ -89,8 +119,13 @@ def mp3_kind(path: Path) -> dict[str, object]:
         cur += 4 * bool(flags & 8)
         encoder = data[cur : cur + 9].rstrip(b"\0").decode("ascii", "replace")
         info["encoder"] = encoder[:4] if encoder[:4].isalpha() else ""
+        info["encoder_version"] = encoder
         if info["encoder"] in ("LAME", "Lavc", "Lavf") and cur + 24 <= len(data):
-            info["delay"] = int.from_bytes(data[cur + 21 : cur + 24], "big") >> 12
+            pads = int.from_bytes(data[cur + 21 : cur + 24], "big")
+            info["delay"], info["end_pad"] = pads >> 12, pads & 4095
+            if offset + 190 <= len(data) and cur + 36 <= len(data):
+                stored = int.from_bytes(data[cur + 34 : cur + 36], "big")
+                info["lame_crc_ok"] = stored == _crc16(data[offset : offset + 190])
         return info
     info["tag"] = "no-frame"
     return info
@@ -109,6 +144,33 @@ def group_of(path: Path) -> tuple[str, dict[str, object]]:
     if kind["junk"]:
         label += " +junk"
     return label, kind
+
+
+def ffprobe_facts(path: Path) -> dict[str, object]:
+    """What ffprobe and decoder.py's model of Engine's reader say about the start."""
+    try:
+        metadata = probe(path)
+        plan = timing_plan(path, metadata)
+    except (UnsupportedAudio, ValueError, OSError, KeyError) as exc:
+        return {"ffprobe_error": str(exc)[:80]}
+    stream = metadata["streams"][0]
+    packets = metadata.get("packets", [])
+    skip = next(
+        (
+            int(s.get("skip_samples", 0))
+            for s in (packets[0].get("side_data_list", []) if packets else [])
+            if s.get("side_data_type") == "Skip Samples"
+        ),
+        "",
+    )
+    return {
+        "stream_encoder": stream.get("tags", {}).get("encoder", ""),
+        "start_pts": stream.get("start_pts", ""),
+        "skip_samples": skip,
+        "first_packet_pts": packets[0].get("pts", "") if packets else "",
+        "reader_start_offset": plan["reader_start_offset"],
+        "rgb_timestamp_offset": plan["rgb_timestamp_offset"],
+    }
 
 
 def phase_offset_ms(rb_samples: list[int], markers, rate: float) -> float | None:
@@ -147,6 +209,9 @@ def main() -> None:
     parser.add_argument("drive", type=Path)
     parser.add_argument("--csv", type=Path, help="also write one row per track here")
     parser.add_argument("--tracks", action="store_true", help="print one line per track")
+    parser.add_argument(
+        "--no-ffprobe", action="store_true", help="skip the ffprobe columns (faster)"
+    )
     args = parser.parse_args()
 
     drive: Path = args.drive
@@ -183,6 +248,8 @@ def main() -> None:
         moved = cues_now != cues_rb
         moved_cues += moved
         label, kind = group_of(src.resolved_path)
+        lossy = src.resolved_path.suffix.lower() in (".mp3", ".m4a", ".mp4", ".aac")
+        facts = ffprobe_facts(src.resolved_path) if lossy and not args.no_ffprobe else {}
         records.append(
             {
                 "group": label,
@@ -191,6 +258,14 @@ def main() -> None:
                 "bpm": src.beatgrid.beats[0].bpm,
                 "cues_rewritten": moved,
                 "junk_bytes": kind.get("junk", ""),
+                "encoder_version": kind.get("encoder_version", ""),
+                "end_pad": kind.get("end_pad", ""),
+                "lame_crc_ok": kind.get("lame_crc_ok", ""),
+                "frame_bytes": kind.get("frame_bytes", ""),
+                "frame_bitrate_index": kind.get("frame_bitrate_index", ""),
+                "id3": kind.get("id3", ""),
+                "id3_bytes": kind.get("id3_bytes", ""),
+                **{key: facts.get(key, "") for key in FFPROBE_COLUMNS},
                 "title": src.title,
                 "path": str(src.resolved_path),
             }
