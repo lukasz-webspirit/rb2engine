@@ -302,6 +302,7 @@ Hardware checks:
    origin than rekordbox (MP3 encoder delay is the first suspect: Engine's
    reader trims LAME/Lavf skip samples, see `overviews/decoder.py`). Need:
    file formats, direction, whether the shift is the same on every track.
+   Measure with `tools/probe_cue_offset.py /Volumes/<STICK>` (read-only).
    Loops and key not checked yet.
 9. Edit one grid in Engine DJ, run `convert --incremental --no-grids`, and
    confirm the edit survives on the player.
