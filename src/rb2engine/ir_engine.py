@@ -115,6 +115,10 @@ class EngineTrack:
     is_analyzed: bool = True
     """Track.isAnalyzed. False only for a track written without a beatgrid
     (convert --no-grids), so Engine DJ analyses it and builds its own grid."""
+    origin_samples: int = 0
+    """Samples already subtracted from every rekordbox position (SourceTrack's
+    origin_samples). Lets incremental runs recognise rekordbox grids written
+    by converters that did not yet move them."""
 
 
 @dataclass(frozen=True, slots=True)

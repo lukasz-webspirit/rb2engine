@@ -417,12 +417,30 @@ def _grid_signature(markers: Iterable[Any]) -> list[tuple[int, int, int]]:
     return [(int(m.sample_offset), int(m.beat_number), int(m.number_of_beats)) for m in markers]
 
 
+def _same_beats(stored: Iterable[Any], today: Iterable[Any], origin: int) -> bool:
+    """Whether *stored* is *today*'s grid moved *origin* samples later.
+
+    The end marker is left out: it is extrapolated past the track's end, so
+    moving the beats can move it by a whole beat. Offsets match within a
+    sample (whole-sample truncation on either side).
+    """
+    old, new = list(stored), list(today)
+    if len(old) < 2 or len(old) != len(new):
+        return False
+    return all(
+        int(a.beat_number) == int(b.beat_number)
+        and abs(float(a.sample_offset) - (float(b.sample_offset) + origin)) <= 1
+        for a, b in zip(old[:-1], new[:-1], strict=True)
+    )
+
+
 def engine_grid_to_keep(
     plan: TrackPlan,
     stamp: FileStamp | None,
     *,
     sample_rate: float,
     rekordbox_grid: Any,
+    origin_samples: int = 0,
 ) -> Any | None:
     """The previous database's grid for this track when Engine made or edited it.
 
@@ -433,6 +451,8 @@ def engine_grid_to_keep(
     not simply the grid rekordbox gives today. The last rule keeps a library
     converted before ``--no-grids`` from holding on to rekordbox's grids: those
     were written by us, not by Engine, and are dropped like any other.
+    Grids written before positions were moved to Engine's time origin are
+    rekordbox's grid moved back by *origin_samples*, and are dropped too.
     """
     from rb2engine.ir_engine import EngineBeatGrid, EngineBeatMarker
     from rb2engine.writer.blobs import decode_beat_data
@@ -454,6 +474,13 @@ def engine_grid_to_keep(
     if rekordbox_grid is not None and (
         _grid_signature(default) == _grid_signature(rekordbox_grid.default_markers)
         and _grid_signature(adjusted) == _grid_signature(rekordbox_grid.adjusted_markers)
+    ):
+        return None
+    if (
+        rekordbox_grid is not None
+        and origin_samples
+        and _same_beats(default, rekordbox_grid.default_markers, origin_samples)
+        and _same_beats(adjusted, rekordbox_grid.adjusted_markers, origin_samples)
     ):
         return None
 

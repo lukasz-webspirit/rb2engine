@@ -88,6 +88,40 @@ def tag_index(path: Path) -> list[tuple[str, int]]:
     return [(fourcc, len_tag) for fourcc, _lh, len_tag, _blob in _iter_raw_tags(data)]
 
 
+def waveform_entry_count(ext_path: Path | None) -> int | None:
+    """Entries in rekordbox's detailed waveform (PWV5, else PWV3), or None.
+
+    Both hold 150 entries per second of the audio rekordbox decoded, so the
+    count tells how long rekordbox thinks the track is (see reader.origin).
+    Reads only tag headers, seeking past bodies: EXT files are read over USB.
+    """
+    if ext_path is None:
+        return None
+    found: dict[str, int] = {}
+    try:
+        with Path(ext_path).open("rb") as f:
+            head = f.read(12)
+            if len(head) < 12 or head[:4] != b"PMAI":
+                return None
+            len_header, len_file = struct.unpack_from(">II", head, 4)
+            pos = len_header
+            while not len_file or pos + 20 <= len_file:
+                f.seek(pos)
+                tag = f.read(20)
+                if len(tag) < 20:
+                    break
+                fourcc = tag[:4].decode("ascii", "replace")
+                len_tag = struct.unpack_from(">I", tag, 8)[0]
+                if len_tag < 12:
+                    break
+                if fourcc in ("PWV3", "PWV5"):
+                    found[fourcc] = struct.unpack_from(">I", tag, 16)[0]
+                pos += len_tag
+    except OSError:
+        return None
+    return found.get("PWV5", found.get("PWV3"))
+
+
 def read_anlz(
     dat_path: Path | None,
     ext_path: Path | None,

@@ -37,6 +37,9 @@ Usage (from the repo root, with the stick mounted and some tracks analysed):
     .venv/bin/python tools/probe_cue_offset.py /Volumes/STICK
     .venv/bin/python tools/probe_cue_offset.py /Volumes/STICK --csv offsets.csv
 
+origin_ms is the correction convert now applies (reader.origin); residual_ms
+is what would remain after it, and should sit near 0 for every group.
+
 Opens m.db read-only; writes nothing on the stick.
 """
 
@@ -44,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import sqlite3
 import statistics
 import struct
@@ -311,6 +315,7 @@ def main() -> None:
         )
     }
     groups: dict[str, list[float]] = defaultdict(list)
+    residuals: dict[str, list[float]] = defaultdict(list)
     records: list[dict[str, object]] = []
     moved_cues = 0
     for src in lib.tracks.values():
@@ -328,16 +333,26 @@ def main() -> None:
             [b.sample_offset for b in src.beatgrid.beats], markers, src.sample_rate
         )
         cues_now = [round(c.sample_offset) for c in decode_quick_cues(row[2]).cues]
-        cues_rb = [round(c.sample_offset) for c in expected.quick_cues]
-        moved = cues_now != cues_rb
+        # Written by this converter, or by one before the origin correction.
+        unmoved = map_track(
+            dataclasses.replace(src, origin_samples=0),
+            drive_root=drive,
+            engine_library_dir=engine_lib,
+        )
+        moved = all(
+            cues_now != [round(c.sample_offset) for c in t.quick_cues] for t in (expected, unmoved)
+        )
         moved_cues += moved
         label, kind = group_of(src.resolved_path)
+        origin_ms = src.origin_samples / src.sample_rate * 1000
         lossy = src.resolved_path.suffix.lower() in (".mp3", ".m4a", ".mp4", ".aac")
         facts = ffprobe_facts(src.resolved_path) if lossy and not args.no_ffprobe else {}
         records.append(
             {
                 "group": label,
                 "offset_ms": None if offset is None else round(offset, 2),
+                "origin_ms": round(origin_ms, 2),
+                "residual_ms": None if offset is None else round(offset - origin_ms, 2),
                 "sample_rate": src.sample_rate,
                 "bpm": src.beatgrid.beats[0].bpm,
                 "cues_rewritten": moved,
@@ -371,10 +386,14 @@ def main() -> None:
             print(f"{label:34} {shown}{flag}  {src.title}")
         if offset is not None:
             groups[label].append(offset)
+            residuals[label].append(offset - origin_ms)
 
     print("rekordbox-minus-Engine offset by kind of file (ms):\n")
     for label, values in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-        print(f"{label}: {len(values)} tracks, median {statistics.median(values):+.1f}")
+        print(
+            f"{label}: {len(values)} tracks, median {statistics.median(values):+.1f}, "
+            f"after origin correction {statistics.median(residuals[label]):+.1f}"
+        )
         print(f"    {histogram(values)}")
     print(f"\nTracks whose hot cues differ from rekordbox: {moved_cues}")
 

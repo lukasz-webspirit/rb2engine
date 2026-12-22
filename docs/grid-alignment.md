@@ -59,6 +59,52 @@ PQTZ's whole-millisecond resolution is a different issue from an entire beat
 or bar being emphasized incorrectly. Optional PQT2 microsecond refinements are
 not enabled in 0.7.1.
 
+## Time origin of lossy files
+
+rekordbox and Engine DJ do not count samples from the same point in lossy
+files. Engine's reader (FFmpeg) skips an MP3's Info/Xing frame and the encoder
+plus decoder delay stored in its LAME tag, and an MP4's priming samples.
+rekordbox counts the delay and priming as audio, and for some MP3s also
+decodes the Info frame as one frame of audio. Positions copied unchanged
+therefore sit late in Engine. The reader works out, per file, where
+rekordbox's sample 0 lies in Engine's clock (`reader/origin.py`), and the
+mapper moves every beat, hot cue and loop that many samples earlier:
+
+| File | Samples moved |
+|---|---|
+| MP3, Info/Xing frame with a `LAME`, `Lavc` or `Lavf` tag | stored encoder delay + 529, plus one frame (1152) when rekordbox decoded the Info frame |
+| MP4/M4A | edit-list `media_time`, else the `iTunSMPB` priming |
+| Plain MP3, any other tag, WAV, AIFF, FLAC | 0 |
+
+Whether rekordbox decoded the Info frame shows in its own detailed waveform
+(PWV5, else PWV3; 150 entries per second): it is then about one frame
+(four entries at 44.1 kHz) longer than the Info header's frame count. Without
+a waveform, LAME files count the frame and FFmpeg files do not, as most did.
+Nothing else in the file tells them apart: encoder version, LAME CRC, byte
+counts, ID3 tags, analysis date and rekordbox version were all checked.
+
+Measured with `tools/probe_cue_offset.py` on a 3,539-track library after
+`convert --no-grids` and Engine DJ's own analysis, comparing Engine's grid
+with rekordbox's (positive: rekordbox later):
+
+| Group | Tracks | Median offset |
+|---|---|---|
+| MP3 Info/Xing with LAME, 44.1 kHz / 48 kHz | 1,767 | 50.8 ms / 47.2 ms (2257 samples: 51.2 / 47.0) |
+| MP3 Info/Lavc or Lavf, waveform matches header | 430 | 24.6 ms (1105 samples: 25.1) |
+| MP3 Info/Lavc or Lavf, waveform one frame longer | 151 | 51.4 ms (2257 samples: 51.2) |
+| M4A | 5 | 47.3 ms (priming 2112: 47.9) |
+| Plain MP3, WAV, FLAC | 1,182 | -0.5 ms (0) |
+
+With the correction, 87% of the MP3s with a delay tag land within 10 ms of
+Engine's grid (67% within 3 ms); most of the rest are beat or half-beat
+disagreements between the two analyses, not origin. A cue or loop that would
+land before the start moves only to 0, and a loop keeps its length, because
+Engine reads a negative cue as empty.
+
+An incremental `--no-grids` run recognises grids written by versions before
+this correction (rekordbox's grid moved back by the origin) and drops them like
+any other rekordbox grid.
+
 ## Leaving grids to Engine DJ (`--no-grids`)
 
 `convert --no-grids` skips the mechanism above. Each track's `beatData` keeps
@@ -131,6 +177,12 @@ The maintainer export script is `packaging/export_grid_model.py`.
 - The time shift cannot exceed 200 ms or 40% of a beat, whichever is smaller.
   Shifts within 20 ms are left alone. Bar-phase correction can still apply.
   This is a small-offset repair, not correction of whole-beat timing errors.
+
+Offsets are measured from Engine's time origin (see above): the detector hears
+audio in Engine's clock, so source beats are first moved by the track's origin.
+Records written before that (policy `separated-passages-fixed-tempo-v1`)
+already contain the origin in their shifts and are refused on replay; each
+record row also stores the origin it was measured with.
 
 Silence, weak intros/outros, ambiguous half/double tempo, insufficient evidence,
 conflicting passages and unsupported grids keep the source grid. Decoder errors
