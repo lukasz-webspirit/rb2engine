@@ -296,8 +296,13 @@ Leaves beatgrids to Engine DJ. Full design in `docs/grid-alignment.md`.
 Hardware checks:
 8. Partly done (2026-12-22): Engine DJ Desktop, with automatic analysis
    enabled in its settings, starts analysing the `isAnalyzed=0` tracks by
-   itself. Still open: are their rekordbox cues, loops and key kept after
-   analysis?
+   itself. Cues are kept but appear shifted by about 50 ms after analysis.
+   Not yet known: whether Engine rewrote the cue values (`verify` would show
+   `quick_cues` discrepancies) or only its own grid is in a different time
+   origin than rekordbox (MP3 encoder delay is the first suspect: Engine's
+   reader trims LAME/Lavf skip samples, see `overviews/decoder.py`). Need:
+   file formats, direction, whether the shift is the same on every track.
+   Loops and key not checked yet.
 9. Edit one grid in Engine DJ, run `convert --incremental --no-grids`, and
    confirm the edit survives on the player.
 10. What the player does with an ungridded track that was never analysed.
