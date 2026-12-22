@@ -4,7 +4,11 @@
 [![Release](https://img.shields.io/github/v/release/shizuon/rb2engine)](https://github.com/shizuon/rb2engine/releases)
 
 This fork builds on [J.R. Gutierrez's rb2engine](https://github.com/jrgutier/rb2engine).
-Version 0.8.0 adds optional offline grid-offset repair with **Strict** and
+Version 0.9.0 adds incremental library updates (`convert --incremental`) that
+keep Engine track ids, overview waveforms and artwork, a `~converted` playlist
+of tracks still to analyse in Engine DJ, and fixes ratings, which now use
+Engine's 0-100 scale.
+Version 0.8.0 added optional offline grid-offset repair with **Strict** and
 **Relaxed** modes. It preserves BPM, Cue/loop positions, audio and the original
 grid; uncertain tracks are left alone. The switch is off by default.
 The desktop app also includes optional missing-key analysis through OpenKeyScan
@@ -12,7 +16,7 @@ and bundled Engine overview waveform generation.
 It retains the conversion and native overview work from
 [the previous fork](https://github.com/Last-Xuan-ai/rb2engine).
 Download the Windows x64 or macOS Apple Silicon ZIP from
-[the v0.8.0 release](https://github.com/shizuon/rb2engine/releases/tag/v0.8.0);
+[the v0.9.0 release](https://github.com/lukasz-webspirit/rb2engine/releases/tag/v0.9.0);
 Python and the waveform runtime are included. See [Desktop app](docs/desktop.md).
 The upstream PyPI package remains separately maintained; install this fork from its
 [GitHub releases](https://github.com/shizuon/rb2engine/releases) or source.
@@ -77,7 +81,7 @@ audio copy. The fork's overview evidence is reported separately below.
 ## Install
 
 ```bash
-python -m pip install "rb2engine @ git+https://github.com/shizuon/rb2engine.git@v0.8.0"
+python -m pip install "rb2engine @ git+https://github.com/lukasz-webspirit/rb2engine.git@v0.9.0"
 ```
 
 Requires Python 3.11+. Base conversion works on macOS, Windows and Linux. The
@@ -88,7 +92,7 @@ on Apple Silicon macOS; bundled-runtime checks do not establish every-song or
 physical-player parity on every platform.
 
 To install from a release artifact, download the wheel from this fork's Releases
-page and run `python -m pip install /path/to/rb2engine-0.8.0-py3-none-any.whl`.
+page and run `python -m pip install /path/to/rb2engine-0.9.0-py3-none-any.whl`.
 
 From source:
 
@@ -179,7 +183,7 @@ Install the extra plus external tools first; macOS needs Xcode Command Line Tool
 FFmpeg and pkg-config. See [complete setup and commands](docs/waveforms.md).
 
 ```bash
-python -m pip install "rb2engine[waveforms] @ git+https://github.com/shizuon/rb2engine.git@v0.8.0"
+python -m pip install "rb2engine[waveforms] @ git+https://github.com/lukasz-webspirit/rb2engine.git@v0.9.0"
 brew install ffmpeg pkgconf
 rb2engine waveforms doctor
 
