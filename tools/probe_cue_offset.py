@@ -27,6 +27,11 @@ file it records rekordbox's side too: track id, the PDB's date_added and
 analyze_date strings, whether the grid was adjusted by hand, and whether an
 .2EX analysis file exists.
 
+To tell whether rekordbox decoded an Info/Xing header frame as audio, it also
+records the header's declared frame and byte counts against the real audio
+bytes (after trailing ID3v1/APE tags), and the entry count of rekordbox's
+detailed waveform (PWV5, else PWV3: 150 entries per second of decoded audio).
+
 Usage (from the repo root, with the stick mounted and some tracks analysed):
 
     .venv/bin/python tools/probe_cue_offset.py /Volumes/STICK
@@ -49,6 +54,7 @@ from pathlib import Path
 from rb2engine.mapper.track import map_track
 from rb2engine.overviews.decoder import UnsupportedAudio, mpeg_header, probe, timing_plan
 from rb2engine.reader import pdb as pdb_module
+from rb2engine.reader.anlz import _iter_raw_tags
 from rb2engine.reader.library import read_library
 from rb2engine.reader.scan import resolve_anlz_paths
 from rb2engine.writer.blobs import decode_beat_data, decode_quick_cues
@@ -103,6 +109,43 @@ def _parse_track_row_with_dates(page: bytes, row_base: int) -> dict:
     return raw
 
 
+def _audio_bytes(path: Path, first_frame: int) -> dict[str, object]:
+    """Bytes from the first MPEG frame to the end, less trailing ID3v1/APE tags."""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as f:
+            f.seek(max(0, size - 160))
+            tail = f.read()
+    except OSError:
+        return {}
+    end, id3v1, ape = size, False, False
+    if tail[-128:-125] == b"TAG":
+        end, id3v1 = end - 128, True
+    footer = tail[len(tail) - (size - end) - 32 : len(tail) - (size - end)]
+    if footer[:8] == b"APETAGEX":
+        ape = True
+        end -= int.from_bytes(footer[12:16], "little") + (32 if footer[23] & 0x80 else 0)
+    return {"file_audio_bytes": end - first_frame, "id3v1": id3v1, "ape": ape}
+
+
+def waveform_entries(drive: Path, analyze_path: str | None) -> int | str:
+    """Entry count of rekordbox's detailed waveform: 150 per second it decoded."""
+    if not analyze_path:
+        return ""
+    try:
+        ext = resolve_anlz_paths(drive, analyze_path).ext
+        if ext is None:
+            return ""
+        found = {
+            fourcc: struct.unpack_from(">I", blob, 16)[0]
+            for fourcc, _lh, _lt, blob in _iter_raw_tags(ext.read_bytes())
+            if fourcc in ("PWV3", "PWV5") and len(blob) >= 20
+        }
+    except Exception:  # noqa: BLE001 - a probe column, never fatal
+        return ""
+    return found.get("PWV5", found.get("PWV3", ""))
+
+
 def has_2ex(drive: Path, analyze_path: str | None) -> bool:
     if not analyze_path:
         return False
@@ -148,6 +191,13 @@ def mp3_kind(path: Path) -> dict[str, object]:
             return info
         info["tag"] = tag.decode()
         flags = int.from_bytes(data[at + 4 : at + 8], "big")
+        field = at + 8
+        if flags & 1:
+            info["xing_frames"] = int.from_bytes(data[field : field + 4], "big")
+            field += 4
+        if flags & 2:
+            info["xing_bytes"] = int.from_bytes(data[field : field + 4], "big")
+        info.update(_audio_bytes(path, start + offset))
         cur = at + 8 + 4 * bool(flags & 1) + 4 * bool(flags & 2) + 100 * bool(flags & 4)
         cur += 4 * bool(flags & 8)
         encoder = data[cur : cur + 9].rstrip(b"\0").decode("ascii", "replace")
@@ -299,6 +349,12 @@ def main() -> None:
                 "frame_bitrate_index": kind.get("frame_bitrate_index", ""),
                 "id3": kind.get("id3", ""),
                 "id3_bytes": kind.get("id3_bytes", ""),
+                "xing_frames": kind.get("xing_frames", ""),
+                "xing_bytes": kind.get("xing_bytes", ""),
+                "file_audio_bytes": kind.get("file_audio_bytes", ""),
+                "id3v1": kind.get("id3v1", ""),
+                "ape": kind.get("ape", ""),
+                "waveform_entries": waveform_entries(drive, src.analyze_path),
                 **{key: facts.get(key, "") for key in FFPROBE_COLUMNS},
                 "rb_id": src.rb_id,
                 "date_added": PDB_DATES.get(src.rb_id, ("", ""))[0],
