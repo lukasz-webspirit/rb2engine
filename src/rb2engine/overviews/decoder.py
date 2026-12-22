@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
+from rb2engine.reader.origin import mpeg_header
+
 from .runtime import binary, subprocess_options
 
 
@@ -58,32 +60,6 @@ def probe(path, *, ffprobe=None):
     if not data.get("streams"):
         raise UnsupportedAudio("No audio stream")
     return data
-
-
-def mpeg_header(word):
-    if word >> 21 != 0x7FF:
-        return None
-    version = (word >> 19) & 3
-    layer = (word >> 17) & 3
-    rate_index = (word >> 10) & 3
-    bitrate_index = (word >> 12) & 15
-    if version == 1 or layer != 1 or rate_index == 3 or bitrate_index in (0, 15):
-        return None
-    base_rates = (44100, 48000, 32000)
-    rate = base_rates[rate_index] // (1 if version == 3 else 2 if version == 2 else 4)
-    bitrates = (
-        (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
-        if version == 3
-        else (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
-    )
-    mono = (word >> 6) & 3 == 3
-    return {
-        "rate": rate,
-        "samples_per_frame": 1152 if version == 3 else 576,
-        "frame_bytes": (144000 if version == 3 else 72000) * bitrates[bitrate_index] // rate
-        + ((word >> 9) & 1),
-        "side_info_bytes": (17 if mono else 32) if version == 3 else (9 if mono else 17),
-    }
 
 
 def mp3_info(path, first_packet):

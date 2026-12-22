@@ -818,7 +818,11 @@ def _leave_grids_to_engine(
         plan = plans[i] if plans is not None else None
         if plan is not None:
             grid = carry_mod.engine_grid_to_keep(
-                plan, stamps[i], sample_rate=et.sample_rate, rekordbox_grid=et.beat_grid
+                plan,
+                stamps[i],
+                sample_rate=et.sample_rate,
+                rekordbox_grid=et.beat_grid,
+                origin_samples=et.origin_samples,
             )
             if grid is not None:
                 kept[plan.engine_id] = plan.prior.beat_data

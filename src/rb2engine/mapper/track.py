@@ -13,9 +13,10 @@ file_type / length are not on EngineTrack yet; map only what the IR holds.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
-from rb2engine.ir import RGB, SourceCue, SourceTrack
+from rb2engine.ir import RGB, SourceBeatgrid, SourceCue, SourceTrack
 from rb2engine.ir import CueKind as IrCueKind
 from rb2engine.ir_engine import (
     EMPTY_LOOP,
@@ -65,6 +66,8 @@ def map_track(
 ) -> EngineTrack:
     """Map one source track to the Engine-side IR the writer consumes."""
     path = _map_path(src, drive_root=drive_root, engine_library_dir=engine_library_dir)
+    origin = int(src.origin_samples or 0)
+    src = to_engine_origin(src)
     key = _map_key(src.key_name)
     samples = _map_samples(src)
     beat_grid = _map_beatgrid(src, samples=samples)
@@ -103,6 +106,43 @@ def map_track(
         beat_grid=beat_grid,
         quick_cues=quick_cues,
         loops=loops,
+        origin_samples=origin,
+    )
+
+
+def to_engine_origin(src: SourceTrack) -> SourceTrack:
+    """Move rekordbox's beats, cues and loops onto Engine DJ's time origin.
+
+    Engine counts lossy audio from a later sample than rekordbox does (see
+    reader.origin), so every position moves ``origin_samples`` earlier. A cue
+    or loop that would land before the start moves only to 0, and a loop keeps
+    its length: Engine reads a negative cue as empty. Grids may go negative
+    (their first marker usually is anyway).
+    """
+    origin = int(src.origin_samples or 0)
+    if not origin:
+        return src
+
+    def grid(g: SourceBeatgrid | None) -> SourceBeatgrid | None:
+        if g is None:
+            return None
+        beats = [replace(b, sample_offset=b.sample_offset - origin) for b in g.beats]
+        return replace(g, beats=beats)
+
+    def cue(c: SourceCue) -> SourceCue:
+        shift = min(origin, max(int(c.start_sample), 0))
+        return replace(
+            c,
+            start_sample=c.start_sample - shift,
+            end_sample=None if c.end_sample is None else c.end_sample - shift,
+        )
+
+    return replace(
+        src,
+        beatgrid=grid(src.beatgrid),
+        adjusted_beatgrid=grid(src.adjusted_beatgrid),
+        cues=[cue(c) for c in src.cues],
+        origin_samples=0,
     )
 
 

@@ -296,14 +296,35 @@ Leaves beatgrids to Engine DJ. Full design in `docs/grid-alignment.md`.
 Hardware checks:
 8. Partly done (2026-12-22): Engine DJ Desktop, with automatic analysis
    enabled in its settings, starts analysing the `isAnalyzed=0` tracks by
-   itself. Cues are kept but appear shifted by about 50 ms after analysis.
-   Not yet known: whether Engine rewrote the cue values (`verify` would show
-   `quick_cues` discrepancies) or only its own grid is in a different time
-   origin than rekordbox (MP3 encoder delay is the first suspect: Engine's
-   reader trims LAME/Lavf skip samples, see `overviews/decoder.py`). Need:
-   file formats, direction, whether the shift is the same on every track.
-   Measure with `tools/probe_cue_offset.py /Volumes/<STICK>` (read-only).
-   Loops and key not checked yet.
+   itself. Cues were kept but appeared about 50 ms late after analysis.
+   Cause found and fixed (see "Time origin" below). Still to do on hardware:
+   reconvert, let Engine analyse again, and re-run the probe; `residual_ms`
+   should sit near 0 for every group. Loops and key not checked yet.
+
+Time origin (fixes check 8; design and measurements in `docs/grid-alignment.md`):
+
+- Engine never rewrote cues (`cues_rewritten` false on all 3,539 tracks). In
+  lossy files rekordbox counts samples from earlier than Engine: MP3 Info
+  frame and/or encoder+decoder delay, M4A priming.
+- `reader/origin.py` `origin_samples(path, rate, waveform_entries)`; reader
+  stores it on `SourceTrack.origin_samples`; `mapper.track.to_engine_origin`
+  moves beats, cues and loops (cues/loops not below 0, loops keep length).
+  `anlz.waveform_entry_count` reads PWV5/PWV3 headers only (seeks).
+- `mpeg_header` moved from `overviews/decoder.py` to `reader/origin.py`
+  (the reader must not need numpy); decoder re-imports it.
+- Grid repair measures from Engine's origin; `POLICY` is now `...-v2` and rows
+  store `origin_samples`, so older records are refused.
+- `carry.engine_grid_to_keep(origin_samples=...)` drops pre-fix rekordbox
+  grids (`_same_beats`: within 1 sample, end marker ignored).
+- The deciding evidence: Lavc files split 24/51 ms with identical headers;
+  only rekordbox's waveform length separated them (0-1 vs 4-5 entries over the
+  header's frame count). Unexplained why rekordbox decodes the Info frame in
+  some FFmpeg files. Two `Info/Lavf delay=0` tracks measured 24 ms where the
+  rule gives 12 ms; one `Xing` file without encoder tag measured 34 ms (rule: 0).
+- Tests: `tests/unit/test_origin.py` (incl. end-to-end convert+verify on an
+  MP3), `TestTimeOrigin` in `test_map_track.py`, plus cases in
+  `test_no_grids.py` and `test_grid_repair.py`.
+
 9. Edit one grid in Engine DJ, run `convert --incremental --no-grids`, and
    confirm the edit survives on the player.
 10. What the player does with an ungridded track that was never analysed.

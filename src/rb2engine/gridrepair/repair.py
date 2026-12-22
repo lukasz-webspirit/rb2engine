@@ -19,7 +19,9 @@ except ImportError as exc:
     raise FatalError("Grid repair needs the grid-repair extra or the desktop release.") from exc
 
 SCHEMA = 1
-POLICY = "separated-passages-fixed-tempo-v1"
+# v2: offsets are measured from Engine DJ's time origin (SourceTrack.origin_samples,
+# applied by map_track). v1 shifts already contain that origin and would apply it twice.
+POLICY = "separated-passages-fixed-tempo-v2"
 MAX_SHIFT_SECONDS = 0.2
 MIN_SHIFT_SECONDS = 0.02
 
@@ -82,7 +84,11 @@ def assess(
     if reason:
         return result
     assert track.beatgrid is not None
-    source = np.asarray([b.sample_offset / track.sample_rate for b in track.beatgrid.beats])
+    # The detector hears audio in Engine's clock; compare beats there too.
+    origin = track.origin_samples
+    source = np.asarray(
+        [(b.sample_offset - origin) / track.sample_rate for b in track.beatgrid.beats]
+    )
     labels = np.asarray([b.beat_in_bar for b in track.beatgrid.beats])
     period = (source[-1] - source[0]) / (len(source) - 1)
     if len(passages) != 3:
@@ -248,6 +254,7 @@ def repair_library(
                     audio_sha256=before,
                     source_grid_sha256=grid_digest(track.beatgrid),
                     sample_rate=track.sample_rate,
+                    origin_samples=track.origin_samples,
                     clock=clock,
                 )
                 if row["status"] == "corrected":
@@ -299,6 +306,7 @@ def replay_repairs(library: SourceLibrary, record: dict[str, Any]) -> SourceLibr
             or type(phase) is not int
             or not 0 <= phase <= 3
             or row.get("sample_rate") != track.sample_rate
+            or row.get("origin_samples") != track.origin_samples
             or eligibility(track)
             or track.beatgrid is None
             or grid_digest(track.beatgrid) != row.get("source_grid_sha256")
@@ -335,6 +343,7 @@ def validate_inputs(library: SourceLibrary, record: dict[str, Any]) -> None:
             or track.beatgrid is None
             or grid_digest(track.beatgrid) != row["source_grid_sha256"]
             or track.sample_rate != row["sample_rate"]
+            or track.origin_samples != row.get("origin_samples")
         ):
             raise FatalError("The source grid changed during analysis; reconvert")
         if track.resolved_path is None or file_hash(track.resolved_path) != row["audio_sha256"]:

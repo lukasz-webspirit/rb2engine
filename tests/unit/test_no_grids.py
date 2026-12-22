@@ -7,6 +7,7 @@ audio file is unchanged; rekordbox's grid is never written.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sqlite3
@@ -191,6 +192,23 @@ def test_switching_on_drops_the_rekordbox_grid_written_earlier(drive: Path) -> N
     _build(drive, lib, no_grids=False)
 
     report = _build(drive, lib, incremental=True)
+
+    analyzed, beat = _row(drive, 1)
+    assert analyzed == 0 and decode_beat_data(beat).is_beatgrid_set == 0
+    assert report.grids is not None and report.grids["kept"] == 0
+
+
+def test_switching_on_drops_a_rekordbox_grid_written_before_the_origin_fix(
+    drive: Path,
+) -> None:
+    # An older converter wrote rekordbox's grid without moving it to Engine's
+    # time origin. It differs from today's grid by that origin only, and is
+    # still ours, not Engine's.
+    track = _gridded(1, drive)
+    _build(drive, _library(drive, [track]), no_grids=False)
+
+    moved = dataclasses.replace(track, origin_samples=2257)
+    report = _build(drive, _library(drive, [moved]), incremental=True)
 
     analyzed, beat = _row(drive, 1)
     assert analyzed == 0 and decode_beat_data(beat).is_beatgrid_set == 0

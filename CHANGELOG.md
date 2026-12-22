@@ -46,6 +46,16 @@
   in Engine.
 - `Track.pdbImportKey` now holds the rekordbox track id (it was always 0).
 - `verify` also checks `Track.rating` and `Track.pdbImportKey`.
+- Hot cues, loops and beatgrids are moved onto Engine DJ's time origin. In
+  lossy files rekordbox counts samples from an earlier point than Engine, so
+  they sat up to 51 ms late in Engine: by 2257 samples (51.2 ms at 44.1 kHz) on
+  MP3s with a LAME Info frame, by 1105 or 2257 on MP3s from FFmpeg (Lavc/Lavf),
+  and by the encoder priming (2112 samples) on store-bought M4As. Plain MP3,
+  WAV, AIFF and FLAC are unchanged. Applied in default mode and with
+  `--no-grids`; `verify` expects the moved positions, so a library converted
+  by an earlier version reports cue and grid differences until reconverted.
+  Grid-repair records from earlier versions are refused (reconvert), because
+  their shifts already contain the origin.
 
 ## [0.8.0] - 2026-10-17
 

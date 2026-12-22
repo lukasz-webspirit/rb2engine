@@ -100,6 +100,12 @@ class SourceTrack:
     """
     adjusted_beatgrid: SourceBeatgrid | None = None
     """Optional model-assisted grid; original beatgrid remains the default grid."""
+    origin_samples: int = 0
+    """Where rekordbox's sample 0 lies in Engine DJ's clock (reader.origin).
+
+    Positions above (beats, cues) are rekordbox's own; the mapper subtracts
+    this to get Engine positions. 0 when unknown or for lossless files.
+    """
 
 
 @dataclass(frozen=True, slots=True)

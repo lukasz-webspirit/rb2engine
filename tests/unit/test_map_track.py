@@ -7,6 +7,7 @@ library that looks fine in a dump but plays wrong on hardware.
 
 from __future__ import annotations
 
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -333,3 +334,97 @@ class TestRatingScale:
         src = _track(resolved_path=music, rb_id=4242)
         out = map_track(src, drive_root=drive, engine_library_dir=eng_lib)
         assert out.rb_id == 4242
+
+
+def _position(markers: list, beat: float) -> float:  # type: ignore[type-arg]
+    """Sample position of *beat* on a sparse Engine grid (extrapolated at the ends)."""
+    pairs = list(pairwise(markers))
+    for a, b in pairs:
+        if beat <= b.beat_number or (a, b) == pairs[-1]:
+            spb = (b.sample_offset - a.sample_offset) / (b.beat_number - a.beat_number)
+            return a.sample_offset + (beat - a.beat_number) * spb
+    raise AssertionError("grid needs two markers")
+
+
+def _assert_moved(before: list, after: list, origin: int) -> None:  # type: ignore[type-arg]
+    # The end marker may be extrapolated one beat further; every beat moves by origin.
+    assert before[0].beat_number == after[0].beat_number
+    for beat in range(before[0].beat_number, before[-1].beat_number):
+        assert _position(after, beat) == pytest.approx(_position(before, beat) - origin, abs=0.01)
+
+
+class TestTimeOrigin:
+    """rekordbox positions are moved onto Engine DJ's time origin.
+
+    WHY: Engine counts lossy audio from after the MP3 Info frame and encoder
+    delay (or MP4 priming); rekordbox from before. Without moving them, hot
+    cues, loops and grid lines sit up to 51 ms late in Engine (measured on a
+    3,500-track library). See tests/unit/test_origin.py.
+    """
+
+    def _cue(self, slot: int, start: int, end: int | None = None) -> SourceCue:
+        return SourceCue(
+            kind=CueKind.HOT,
+            hot_slot=slot,
+            start_sample=start,
+            end_sample=end,
+            color=RGB(255, 0, 0),
+            name=f"c{slot}",
+        )
+
+    def test_cues_loops_and_grid_move_earlier(self, drive_layout: tuple[Path, Path, Path]) -> None:
+        drive, eng_lib, music = drive_layout
+        cues = [self._cue(1, 100_000), self._cue(2, 200_000, 300_000)]
+        plain = map_track(_track(resolved_path=music, cues=cues), drive_root=drive,
+                          engine_library_dir=eng_lib)
+        moved = map_track(
+            _track(resolved_path=music, cues=cues, origin_samples=2257),
+            drive_root=drive,
+            engine_library_dir=eng_lib,
+        )
+
+        assert moved.quick_cues[0].sample_offset == pytest.approx(100_000 - 2257)
+        loop = next(lp for lp in moved.loops if lp.start_sample_offset != EMPTY_SAMPLE_OFFSET)
+        assert loop.start_sample_offset == pytest.approx(200_000 - 2257)
+        assert loop.end_sample_offset == pytest.approx(300_000 - 2257)
+        _assert_moved(plain.beat_grid.default_markers, moved.beat_grid.default_markers, 2257)
+        assert moved.origin_samples == 2257
+
+    def test_positions_before_the_origin_stop_at_zero_and_loops_keep_length(
+        self, drive_layout: tuple[Path, Path, Path]
+    ) -> None:
+        # Engine reads a negative cue as "empty"; a loop must keep its beats.
+        drive, eng_lib, music = drive_layout
+        cues = [self._cue(1, 0), self._cue(2, 1000), self._cue(3, 500, 20_500)]
+        out = map_track(
+            _track(resolved_path=music, cues=cues, origin_samples=2257),
+            drive_root=drive,
+            engine_library_dir=eng_lib,
+        )
+
+        assert out.quick_cues[0].sample_offset == pytest.approx(0.0)
+        assert out.quick_cues[1].sample_offset == pytest.approx(0.0)
+        loop = next(lp for lp in out.loops if lp.start_sample_offset != EMPTY_SAMPLE_OFFSET)
+        assert loop.start_sample_offset == pytest.approx(0.0)
+        assert loop.end_sample_offset == pytest.approx(20_000.0)
+
+    def test_adjusted_grid_moves_with_the_default_grid(
+        self, drive_layout: tuple[Path, Path, Path]
+    ) -> None:
+        drive, eng_lib, music = drive_layout
+        grid = _grid(128.0, 16)
+        adjusted = SourceBeatgrid(
+            beats=[
+                SourceBeat(b.beat_in_bar, b.sample_offset + 500, b.bpm) for b in grid.beats
+            ],
+            is_adjusted=True,
+        )
+        base = _track(resolved_path=music, beatgrid=grid, adjusted_beatgrid=adjusted)
+        plain = map_track(base, drive_root=drive, engine_library_dir=eng_lib)
+        moved = map_track(
+            _track(resolved_path=music, beatgrid=grid, adjusted_beatgrid=adjusted,
+                   origin_samples=1105),
+            drive_root=drive,
+            engine_library_dir=eng_lib,
+        )
+        _assert_moved(plain.beat_grid.adjusted_markers, moved.beat_grid.adjusted_markers, 1105)
