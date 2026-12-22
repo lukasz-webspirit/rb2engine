@@ -297,9 +297,19 @@ Hardware checks:
 8. Partly done (2026-12-22): Engine DJ Desktop, with automatic analysis
    enabled in its settings, starts analysing the `isAnalyzed=0` tracks by
    itself. Cues were kept but appeared about 50 ms late after analysis.
-   Cause found and fixed (see "Time origin" below). Still to do on hardware:
-   reconvert, let Engine analyse again, and re-run the probe; `residual_ms`
-   should sit near 0 for every group. Loops and key not checked yet.
+   Cause found and fixed (see "Time origin" below).
+   Probe re-run (2026-12-22, 4,023 tracks, 484 more than the run the rule
+   was derived from): median `residual_ms` under 1 ms in every group with
+   more than two tracks (Info/LAME 1,973: -0.3; Info/Lavc 611: -0.3; plain
+   1,332: -0.5; M4A 5: -0.6; WAV/AIFF/FLAC 38: about 0). 86% of all tracks
+   within 10 ms of Engine's grid, against 30% uncorrected; the rest are
+   mostly beat or half-beat disagreements between the two analyses. Engine
+   rewrote no cues. Off: the two `Info/Lavf delay=0` tracks (+13 ms) and the
+   one `Xing` without encoder (+34 ms); `plain +junk` (8) about -5 ms.
+   The probe compares Engine's grid with rekordbox's raw beats, so it proves
+   the correction amount, not that the stick holds converted positions.
+   Still to do on hardware: after reconverting, check that hot cues land on
+   the beat on the player. Loops and key not checked yet.
 
 Time origin (fixes check 8; design and measurements in `docs/grid-alignment.md`):
 
