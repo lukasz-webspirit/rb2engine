@@ -22,7 +22,10 @@ For lossy files, the CSV also records what might separate files with the same
 group but different offsets: the full encoder string, the LAME tag CRC and end
 padding, the header frame's size and bitrate, the ID3 tag, and what ffprobe
 reports (stream encoder tag, start_pts, the first packet's skip_samples), plus
-decoder.py's model of Engine's reader start offset and AAC origin.
+decoder.py's model of Engine's reader start offset and AAC origin. For every
+file it records rekordbox's side too: track id, the PDB's date_added and
+analyze_date strings, whether the grid was adjusted by hand, and whether an
+.2EX analysis file exists.
 
 Usage (from the repo root, with the stick mounted and some tracks analysed):
 
@@ -38,13 +41,16 @@ import argparse
 import csv
 import sqlite3
 import statistics
+import struct
 from collections import Counter, defaultdict
 from itertools import pairwise
 from pathlib import Path
 
 from rb2engine.mapper.track import map_track
 from rb2engine.overviews.decoder import UnsupportedAudio, mpeg_header, probe, timing_plan
+from rb2engine.reader import pdb as pdb_module
 from rb2engine.reader.library import read_library
+from rb2engine.reader.scan import resolve_anlz_paths
 from rb2engine.writer.blobs import decode_beat_data, decode_quick_cues
 
 FFPROBE_COLUMNS = (
@@ -77,6 +83,33 @@ def _crc16(data: bytes) -> int:
         for _ in range(8):
             crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
     return crc
+
+
+PDB_DATES: dict[int, tuple[str, str]] = {}
+_parse_track_row = pdb_module._parse_track_row
+
+
+def _parse_track_row_with_dates(page: bytes, row_base: int) -> dict:
+    """pdb.py's row parser, also keeping strings 10 (date_added) and 15 (analyze_date)."""
+    raw = _parse_track_row(page, row_base)
+    try:
+        offsets = struct.unpack_from("<21H", page, row_base + pdb_module._TRACK_FIXED_SIZE)
+        PDB_DATES[raw["id"]] = (
+            pdb_module._string_at(page, row_base, offsets[10]),
+            pdb_module._string_at(page, row_base, offsets[15]),
+        )
+    except Exception:  # noqa: BLE001 - a probe column, never fatal
+        PDB_DATES[raw["id"]] = ("", "")
+    return raw
+
+
+def has_2ex(drive: Path, analyze_path: str | None) -> bool:
+    if not analyze_path:
+        return False
+    try:
+        return resolve_anlz_paths(drive, analyze_path).two_ex is not None
+    except Exception:  # noqa: BLE001 - a probe column, never fatal
+        return False
 
 
 def mp3_kind(path: Path) -> dict[str, object]:
@@ -216,6 +249,7 @@ def main() -> None:
 
     drive: Path = args.drive
     engine_lib = drive / "Engine Library"
+    pdb_module._parse_track_row = _parse_track_row_with_dates  # type: ignore[assignment]
     lib = read_library(drive, with_anlz=True, with_artwork=False)
     uri = (engine_lib / "Database2" / "m.db").resolve().as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
@@ -266,6 +300,11 @@ def main() -> None:
                 "id3": kind.get("id3", ""),
                 "id3_bytes": kind.get("id3_bytes", ""),
                 **{key: facts.get(key, "") for key in FFPROBE_COLUMNS},
+                "rb_id": src.rb_id,
+                "date_added": PDB_DATES.get(src.rb_id, ("", ""))[0],
+                "analyze_date": PDB_DATES.get(src.rb_id, ("", ""))[1],
+                "grid_adjusted": src.beatgrid.is_adjusted,
+                "has_2ex": has_2ex(drive, src.analyze_path),
                 "title": src.title,
                 "path": str(src.resolved_path),
             }
